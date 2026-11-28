@@ -21,11 +21,9 @@ public class TurnBannerUI : MonoBehaviour
     private void Awake()
     {
         if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        else { Destroy(gameObject); return; }
 
         if (canvasGroup == null) canvasGroup = GetComponent<CanvasGroup>();
-
-        // Beim Start unsichtbar schalten
         if (canvasGroup != null)
         {
             canvasGroup.alpha = 0f;
@@ -33,37 +31,46 @@ public class TurnBannerUI : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Blendet das Banner mit Text und Farbe für eine bestimmte Dauer ein.
-    /// </summary>
+    public void ShowBanner(string message, bool isEnemyTurn, float duration = 1.2f)
+    {
+        ShowBanner(message, isEnemyTurn ? enemyTurnColor : playerTurnColor, duration);
+    }
+
+    public void ShowBanner(string message, Color customColor, float duration = 1.2f)
+    {
+        if (activeBannerRoutine != null)
+        {
+            StopCoroutine(activeBannerRoutine);
+        }
+        activeBannerRoutine = StartCoroutine(ShowBannerWithColorRoutine(message, customColor, duration));
+    }
+
     public IEnumerator ShowBannerRoutine(string message, bool isEnemyTurn, float duration = 1.0f)
+    {
+        yield return ShowBannerWithColorRoutine(message, isEnemyTurn ? enemyTurnColor : playerTurnColor, duration);
+    }
+
+    private IEnumerator ShowBannerWithColorRoutine(string message, Color color, float duration)
     {
         if (bannerText != null)
         {
             bannerText.text = message;
-            bannerText.color = isEnemyTurn ? enemyTurnColor : playerTurnColor;
+            bannerText.color = color;
         }
-
         if (bannerImage != null)
         {
-            // Tönt die spätere Grafik dezent ein (oder weiß lassen falls schon coloriert)
-            bannerImage.color = isEnemyTurn ? enemyTurnColor : playerTurnColor;
+            bannerImage.color = color;
         }
 
-        // Einblenden (0.2s)
         yield return StartCoroutine(FadeCanvasGroup(0f, 1f, 0.2f));
-
-        // Halten
         yield return new WaitForSeconds(duration);
-
-        // Ausblenden (0.2s)
         yield return StartCoroutine(FadeCanvasGroup(1f, 0f, 0.2f));
+        activeBannerRoutine = null;
     }
 
     private IEnumerator FadeCanvasGroup(float from, float to, float time)
     {
         if (canvasGroup == null) yield break;
-
         float elapsed = 0f;
         while (elapsed < time)
         {

@@ -1,0 +1,55 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3a950e21aef7ee1419784da6c1c66b90, type: 3}
+  m_Name: MacroGridTheme_Default
+  m_EditorClassIdentifier: Assembly-CSharp::MacroGridThemeSO
+  overrideMacroCameraBackground: 1
+  macroCameraBackgroundColor: {r: 0.035, g: 0.043, b: 0.067, a: 1}
+  emptyFogSprite: {fileID: -1710919676, guid: a469b8e699edee041a3708368f5e3149, type: 3}
+  emptyFogColor: {r: 0.9, g: 0.9, b: 0.9, a: 1}
+  purpleBorderFogColor: {r: 0.14, g: 0.07, b: 0.19, a: 1}
+  blackVoidFogColor: {r: 0.025, g: 0.02, b: 0.035, a: 1}
+  blockedCellSprite: {fileID: 0}
+  blockedCellColor: {r: 0.1, g: 0.14, b: 0.24, a: 1}
+  showAttributeBackdrop: 1
+  attributeBackdropColor: {r: 0.04, g: 0.05, b: 0.08, a: 0.72}
+  biomeVisuals:
+  - zoneType: 0
+    builtSprites:
+    - {fileID: -447625614, guid: a469b8e699edee041a3708368f5e3149, type: 3}
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 0
+  - zoneType: 1
+    builtSprites:
+    - {fileID: 9132341942577215267, guid: a469b8e699edee041a3708368f5e3149, type: 3}
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1
+  - zoneType: 3
+    builtSprites: []
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1
+  - zoneType: 2
+    builtSprites: []
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1
+  - zoneType: 4
+    builtSprites: []
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1
+  - zoneType: 5
+    builtSprites: []
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1
+  - zoneType: 6
+    builtSprites: []
+    spriteTint: {r: 1, g: 1, b: 1, a: 1}
+    allowHorizontalFlip: 1

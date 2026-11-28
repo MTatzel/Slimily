@@ -12,14 +12,18 @@ public class GridManager : MonoBehaviour
     public GridCell cellPrefab;
     public GridCell[,] grid;
 
-    [Header("Biom-Farben (Für Hand-Vorschau & gebaute Kacheln)")]
-    public Color hubColor = new Color(0.95f, 0.98f, 1f);            // Hub: Helles Weiß-Cyan
-    public Color forestColor = new Color(0.18f, 0.82f, 0.38f);      // Wald: Smaragdgrün
-    public Color oceanColor = new Color(0.15f, 0.52f, 0.95f);       // Meer: Ozeanblau
-    public Color ruinsColor = new Color(0.92f, 0.68f, 0.20f);       // Ruinen: Gold-Ocker
-    public Color swampColor = new Color(0.45f, 0.85f, 0.65f);       // Sumpf: Gift-Türkis
-    public Color nightmareColor = new Color(0.62f, 0.15f, 0.85f);   // Rand: Lila
-    public Color blackVoidColor = new Color(0.15f, 0.05f, 0.20f);   // Außenrand: Schwarz-Violett
+    [Header("Visuelles Theme (Mini-Weltkarte & Nebel)")]
+    [Tooltip("Optionales MacroGridThemeSO mit Biom-Sprites, Nebel-Farben und Kamera-Hintergrund.")]
+    public MacroGridThemeSO gridTheme;
+
+    [Header("Biom-Farben (Für Hand-Vorschau, UI & Fallback ohne Sprite)")]
+    public Color hubColor = new Color(0.95f, 0.98f, 1f);
+    public Color forestColor = new Color(0.18f, 0.82f, 0.38f);
+    public Color oceanColor = new Color(0.15f, 0.52f, 0.95f);
+    public Color ruinsColor = new Color(0.92f, 0.68f, 0.20f);
+    public Color swampColor = new Color(0.45f, 0.85f, 0.65f);
+    public Color nightmareColor = new Color(0.62f, 0.15f, 0.85f);
+    public Color blackVoidColor = new Color(0.15f, 0.05f, 0.20f);
 
     private Vector2Int hubCoordinate;
 
@@ -53,6 +57,7 @@ public class GridManager : MonoBehaviour
         offset = config.cellOffset;
         hubCoordinate = config.startCoordinate;
 
+        ApplyThemeCameraBackground();
         GenerateGrid();
 
         if (hubCoordinate.x >= 0 && hubCoordinate.x < width &&
@@ -60,6 +65,47 @@ public class GridManager : MonoBehaviour
         {
             grid[hubCoordinate.x, hubCoordinate.y].SetZone(ZoneType.Hub, hubColor);
             grid[hubCoordinate.x, hubCoordinate.y].SetOccupied();
+        }
+    }
+
+    [ContextMenu("Theme auf alle aktuellen Kacheln anwenden")]
+    public void RefreshAllCellVisuals()
+    {
+        ApplyThemeCameraBackground();
+
+        if (grid == null) return;
+        for (int x = 0; x < width; x++)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                if (grid[x, y] != null)
+                {
+                    grid[x, y].UpdateBaseColor();
+                    grid[x, y].RefreshAttributeBackdrop();
+                }
+            }
+        }
+    }
+
+    private void ApplyThemeCameraBackground()
+    {
+        if (gridTheme == null || !gridTheme.overrideMacroCameraBackground) return;
+
+        Camera macroCam = null;
+        if (GameManager.Instance != null && GameManager.Instance.CameraController != null)
+        {
+            macroCam = GameManager.Instance.CameraController.MacroCamera;
+        }
+        if (macroCam == null)
+        {
+            GameObject camObj = GameObject.Find("MacroCamera");
+            if (camObj != null) macroCam = camObj.GetComponent<Camera>();
+        }
+
+        if (macroCam != null)
+        {
+            macroCam.clearFlags = CameraClearFlags.SolidColor;
+            macroCam.backgroundColor = gridTheme.macroCameraBackgroundColor;
         }
     }
 
@@ -123,9 +169,6 @@ public class GridManager : MonoBehaviour
         cell.SetZone(ZoneType.Forest, forestColor);
     }
 
-    /// <summary>
-    /// Überträgt beim Bauen eines Würfel-Blocks dessen Biom UND dessen Symbol/Attribut auf die Grid-Kachel.
-    /// </summary>
     public void PlaceBiomeBlockAt(int x, int y, ZoneType biome, RoomAttributeType attribute = RoomAttributeType.None)
     {
         if (x < 0 || x >= width || y < 0 || y >= height) return;
@@ -142,9 +185,6 @@ public class GridManager : MonoBehaviour
         cell.SetAttribute(attribute);
     }
 
-    /// <summary>
-    /// Erlaubt dem Boss oder Raum-Events, das Symbol eines Feldes nachträglich zu ändern oder zu löschen.
-    /// </summary>
     public void SetCellAttribute(Vector2Int coord, RoomAttributeType newAttribute)
     {
         if (coord.x < 0 || coord.x >= width || coord.y < 0 || coord.y >= height) return;
@@ -209,4 +249,4 @@ public class GridManager : MonoBehaviour
         grid[coord.x, coord.y].SetWarning(false);
         grid[coord.x, coord.y].UpdateBaseColor();
     }
-}
+} 

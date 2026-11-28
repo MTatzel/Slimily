@@ -2,9 +2,9 @@ using UnityEngine;
 
 public enum CellState
 {
-    Empty,      // Im Nebel (einheitlich dunkel & ruhig)
-    Built,      // Gebauter Raum (leuchtet in der Biom-Farbe des gelegten Würfels)
-    Blocked     // Hindernis
+    Empty,
+    Built,
+    Blocked
 }
 
 public enum ZoneType
@@ -29,17 +29,20 @@ public class GridCell : MonoBehaviour
     [SerializeField] private SpriteRenderer baseRenderer;
     [SerializeField] private SpriteRenderer overlayRenderer;
     [SerializeField] private SpriteRenderer attributeRenderer;
+    [SerializeField] private SpriteRenderer attributeBackdropRenderer;
 
     public bool isTargeted = false;
     public float pulseSpeed = 4.5f;
 
-    private static readonly Color FogBaseColor = new Color(0.08f, 0.08f, 0.11f, 1f);
-    private static readonly Color ColorBlocked = new Color(0.1f, 0.15f, 0.3f, 1f);
+    private static readonly Color DefaultFogBaseColor = new Color(0.065f, 0.075f, 0.105f, 1f);
+    private static readonly Color DefaultColorBlocked = new Color(0.1f, 0.15f, 0.3f, 1f);
 
+    private Sprite defaultBaseSprite;
     private Color zoneColor = Color.white;
     private Color currentWarningColor = new Color(1f, 0.22f, 0.12f, 1f);
 
     private static Sprite hazardReticleSprite;
+    private static Sprite backdropCircleSprite;
 
     public bool IsWalkableForSlime => currentState == CellState.Built;
     public bool IsBuildable => currentState == CellState.Empty;
@@ -51,12 +54,39 @@ public class GridCell : MonoBehaviour
             baseRenderer = GetComponent<SpriteRenderer>();
         }
 
+        if (baseRenderer != null)
+        {
+            defaultBaseSprite = baseRenderer.sprite;
+        }
+
         EnsureAttributeRenderer();
         EnsureHazardOverlayRenderer();
     }
 
     private void EnsureAttributeRenderer()
     {
+        EnsureBackdropSprite();
+
+        if (attributeBackdropRenderer == null || attributeBackdropRenderer == baseRenderer)
+        {
+            Transform existingBg = transform.Find("CellAttributeBackdrop");
+            if (existingBg != null)
+            {
+                attributeBackdropRenderer = existingBg.GetComponent<SpriteRenderer>();
+            }
+
+            if (attributeBackdropRenderer == null || attributeBackdropRenderer == baseRenderer)
+            {
+                GameObject bgObj = new GameObject("CellAttributeBackdrop");
+                bgObj.transform.SetParent(transform, false);
+                bgObj.transform.localPosition = new Vector3(0f, 0f, -0.22f);
+                bgObj.transform.localScale = new Vector3(0.76f, 0.76f, 1f);
+                attributeBackdropRenderer = bgObj.AddComponent<SpriteRenderer>();
+            }
+        }
+
+        attributeBackdropRenderer.sprite = backdropCircleSprite;
+
         if (attributeRenderer == null || attributeRenderer == baseRenderer)
         {
             Transform existingAttr = transform.Find("CellAttributeIcon");
@@ -76,14 +106,19 @@ public class GridCell : MonoBehaviour
 
         if (baseRenderer != null)
         {
+            attributeBackdropRenderer.sortingLayerID = baseRenderer.sortingLayerID;
+            attributeBackdropRenderer.sortingOrder = baseRenderer.sortingOrder + 2;
+
             attributeRenderer.sortingLayerID = baseRenderer.sortingLayerID;
             attributeRenderer.sortingOrder = baseRenderer.sortingOrder + 3;
         }
         else
         {
+            attributeBackdropRenderer.sortingOrder = 2;
             attributeRenderer.sortingOrder = 3;
         }
 
+        attributeBackdropRenderer.gameObject.SetActive(false);
         attributeRenderer.gameObject.SetActive(false);
     }
 
@@ -149,9 +184,6 @@ public class GridCell : MonoBehaviour
         UpdateBaseColor();
     }
 
-    /// <summary>
-    /// Weist diesem Feld ein Symbol/Attribut zu, ändert es oder entfernt es (bei RoomAttributeType.None).
-    /// </summary>
     public void SetAttribute(RoomAttributeType newAttribute)
     {
         currentAttribute = newAttribute;
@@ -160,6 +192,7 @@ public class GridCell : MonoBehaviour
         if (currentAttribute == RoomAttributeType.None || RoomAttributeManager.Instance == null)
         {
             attributeRenderer.gameObject.SetActive(false);
+            attributeBackdropRenderer.gameObject.SetActive(false);
             return;
         }
 
@@ -169,10 +202,30 @@ public class GridCell : MonoBehaviour
             attributeRenderer.sprite = icon;
             attributeRenderer.color = RoomAttributeManager.Instance.GetIconColor(currentAttribute);
             attributeRenderer.gameObject.SetActive(true);
+            RefreshAttributeBackdrop();
         }
         else
         {
             attributeRenderer.gameObject.SetActive(false);
+            attributeBackdropRenderer.gameObject.SetActive(false);
+        }
+    }
+
+    public void RefreshAttributeBackdrop()
+    {
+        if (attributeBackdropRenderer == null) return;
+
+        bool hasIcon = currentAttribute != RoomAttributeType.None && attributeRenderer != null && attributeRenderer.gameObject.activeSelf;
+        MacroGridThemeSO theme = GridManager.Instance != null ? GridManager.Instance.gridTheme : null;
+
+        bool showBg = hasIcon && (theme == null || theme.showAttributeBackdrop);
+        attributeBackdropRenderer.gameObject.SetActive(showBg);
+
+        if (showBg)
+        {
+            attributeBackdropRenderer.color = theme != null
+                ? theme.attributeBackdropColor
+                : new Color(0.04f, 0.05f, 0.08f, 0.70f);
         }
     }
 
@@ -191,13 +244,15 @@ public class GridCell : MonoBehaviour
 
     public Color GetBaseColor()
     {
+        MacroGridThemeSO theme = GridManager.Instance != null ? GridManager.Instance.gridTheme : null;
+
         switch (currentState)
         {
             case CellState.Built:
                 return zoneColor;
 
             case CellState.Blocked:
-                return ColorBlocked;
+                return theme != null ? theme.blockedCellColor : DefaultColorBlocked;
 
             case CellState.Empty:
             default:
@@ -207,23 +262,50 @@ public class GridCell : MonoBehaviour
                 }
                 if (zoneType == ZoneType.BlackVoid)
                 {
-                    return new Color(0.03f, 0.02f, 0.04f, 1f);
+                    return theme != null ? theme.blackVoidFogColor : new Color(0.025f, 0.02f, 0.035f, 1f);
                 }
                 if (zoneType == ZoneType.PurpleNightmare)
                 {
-                    return Color.Lerp(FogBaseColor, zoneColor, 0.25f);
+                    return theme != null
+                        ? theme.purpleBorderFogColor
+                        : Color.Lerp(DefaultFogBaseColor, zoneColor, 0.25f);
                 }
 
-                return FogBaseColor;
+                return theme != null ? theme.emptyFogColor : DefaultFogBaseColor;
         }
     }
 
     public void UpdateBaseColor()
     {
-        if (baseRenderer != null)
+        if (baseRenderer == null) return;
+
+        MacroGridThemeSO theme = GridManager.Instance != null ? GridManager.Instance.gridTheme : null;
+
+        if (currentState == CellState.Built && theme != null &&
+            theme.TryGetBuiltVisual(zoneType, x, y, out Sprite biomeSprite, out Color tint, out bool flipX))
         {
-            baseRenderer.color = GetBaseColor();
+            baseRenderer.sprite = biomeSprite;
+            baseRenderer.color = tint;
+            baseRenderer.flipX = flipX;
+            return;
         }
+
+        baseRenderer.flipX = false;
+
+        if (currentState == CellState.Blocked && theme != null && theme.blockedCellSprite != null)
+        {
+            baseRenderer.sprite = theme.blockedCellSprite;
+        }
+        else if (currentState == CellState.Empty && theme != null && theme.emptyFogSprite != null)
+        {
+            baseRenderer.sprite = theme.emptyFogSprite;
+        }
+        else if (defaultBaseSprite != null)
+        {
+            baseRenderer.sprite = defaultBaseSprite;
+        }
+
+        baseRenderer.color = GetBaseColor();
     }
 
     private void UpdateOverlay()
@@ -250,6 +332,29 @@ public class GridCell : MonoBehaviour
 
         float scale = Mathf.Lerp(0.94f, 1.02f, pulse);
         overlayRenderer.transform.localScale = new Vector3(scale, scale, 1f);
+    }
+
+    private static void EnsureBackdropSprite()
+    {
+        if (backdropCircleSprite != null) return;
+
+        const int size = 32;
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        Vector2 center = new Vector2((size - 1) * 0.5f, (size - 1) * 0.5f);
+        float radius = size * 0.46f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float dist = Vector2.Distance(new Vector2(x, y), center);
+                float alpha = Mathf.Clamp01((radius - dist) * 0.8f);
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+            }
+        }
+        tex.Apply();
+        backdropCircleSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
     }
 
     private static void EnsureHazardSprite()

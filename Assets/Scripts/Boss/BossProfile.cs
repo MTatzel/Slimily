@@ -11,9 +11,9 @@ public enum BossSpawnSurfaceRule
 
 public enum BossVictoryConditionType
 {
-    ArenaFightOnly,       // Wird erst im Platformer-Bosskampf besiegt
-    SurviveActions,       // Zieht sich nach X eigenen Aktionen zurück
-    AltarBanishment       // Wird gebannt, sobald X Altäre aktiv/gereinigt sind
+    ArenaFightOnly,
+    SurviveActions,
+    AltarBanishment
 }
 
 [Serializable]
@@ -45,9 +45,12 @@ public class BossProfile : ScriptableObject
     public string spawnBannerTitle = "DER VERSCHLINGER ERWACHT";
     public Color themeColor = new Color(0.75f, 0.15f, 0.35f, 1f);
 
-    [Header("Prefab")]
+    [Header("Prefab & Grid-Größe")]
     [Tooltip("Das Macro-Boss-Prefab, das auf dem Grid gespawnt wird.")]
     public GameObject bossPrefab;
+
+    [Tooltip("Wie viele Felder der Boss auf dem Macro-Grid belegt (z. B. 1x1 oder 2x2 für große Bosse).")]
+    public Vector2Int gridFootprint = Vector2Int.one;
 
     [Header("Spawn-Regeln (Ring um den Spieler)")]
     public BossSpawnSurfaceRule surfaceRule = BossSpawnSurfaceRule.VoidOnly;
@@ -63,6 +66,11 @@ public class BossProfile : ScriptableObject
     [Header("Phasen-Baukasten")]
     [Tooltip("Definiere beliebig viele Phasen. Die Phase mit dem höchsten erreichten 'startAtActionCount' ist aktiv.")]
     public List<BossPhaseConfig> phases = new List<BossPhaseConfig>();
+
+    public Vector2Int SafeFootprint => new Vector2Int(
+        Mathf.Max(1, gridFootprint.x),
+        Mathf.Max(1, gridFootprint.y)
+    );
 
     public BossPhaseConfig GetPhaseForActionCount(int actionsPerformed)
     {

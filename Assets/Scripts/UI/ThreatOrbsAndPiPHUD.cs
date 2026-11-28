@@ -16,7 +16,6 @@ public class ThreatOrbsAndPiPHUD : MonoBehaviour
     private ThreatTrackerManager tracker;
     private BiomeResonanceManager resonanceManager;
     private InventoryManager inventoryManager;
-
     private static Texture2D circleTex;
     private Camera pipCamera;
     private RenderTexture pipRenderTexture;
@@ -47,7 +46,6 @@ public class ThreatOrbsAndPiPHUD : MonoBehaviour
         if (gameManager == null) gameManager = GameManager.Instance;
         if (tracker == null) tracker = ThreatTrackerManager.Instance;
         if (resonanceManager == null) resonanceManager = BiomeResonanceManager.Instance;
-
         UpdatePiPCameraPosition();
     }
 
@@ -58,12 +56,10 @@ public class ThreatOrbsAndPiPHUD : MonoBehaviour
             pipRenderTexture = new RenderTexture(256, 256, 16, RenderTextureFormat.ARGB32);
             pipRenderTexture.Create();
         }
-
         if (pipCamera == null && GridManager.Instance != null)
         {
             GameObject camObj = new GameObject("PiP_LiveGridCamera");
             camObj.transform.SetParent(GridManager.Instance.transform, false);
-
             pipCamera = camObj.AddComponent<Camera>();
             pipCamera.orthographic = true;
             pipCamera.orthographicSize = 4.2f;
@@ -75,7 +71,7 @@ public class ThreatOrbsAndPiPHUD : MonoBehaviour
         }
     }
 
-private void UpdatePiPCameraPosition()
+    private void UpdatePiPCameraPosition()
     {
         if (tracker == null || GridManager.Instance == null) return;
 
@@ -92,12 +88,7 @@ private void UpdatePiPCameraPosition()
         bool wasDisabled = !pipCamera.enabled;
         pipCamera.enabled = true;
 
-        Vector2Int targetCoord = tracker.PipActiveTimer > 0.01f
-            ? tracker.PipFocusCoord
-            : tracker.SelectedOrb.targetGridCoord;
-
-        float offset = GridManager.Instance.offset > 0.01f ? GridManager.Instance.offset : 1.1f;
-        Vector3 desiredLocalPos = new Vector3(targetCoord.x * offset, targetCoord.y * offset, -10f);
+        Vector3 desiredLocalPos = ResolvePiPDesiredLocalPosition();
 
         if (wasDisabled)
         {
@@ -109,32 +100,50 @@ private void UpdatePiPCameraPosition()
         }
     }
 
+    private Vector3 ResolvePiPDesiredLocalPosition()
+    {
+        bool trackingLiveBoss =
+            BossDirector.Instance != null &&
+            BossDirector.Instance.HasActiveBoss &&
+            BossDirector.Instance.ActiveBossObject != null &&
+            ((tracker.PipActiveTimer > 0.01f && tracker.IsPipTrackingBoss) ||
+             (tracker.SelectedOrb != null && tracker.SelectedOrb.isManagedByBossDirector));
+
+        if (trackingLiveBoss)
+        {
+            Vector3 bossLocal = BossDirector.Instance.ActiveBossObject.transform.localPosition;
+            return new Vector3(bossLocal.x, bossLocal.y, -10f);
+        }
+
+        Vector2Int targetCoord = tracker.PipActiveTimer > 0.01f
+            ? tracker.PipFocusCoord
+            : (tracker.SelectedOrb != null ? tracker.SelectedOrb.targetGridCoord : Vector2Int.zero);
+
+        float offset = GridManager.Instance.offset > 0.01f ? GridManager.Instance.offset : 1.1f;
+        return new Vector3(targetCoord.x * offset, targetCoord.y * offset, -10f);
+    }
+
     private void OnGUI()
     {
         if (gameManager == null) gameManager = GameManager.Instance;
         if (tracker == null) tracker = ThreatTrackerManager.Instance;
         if (resonanceManager == null) resonanceManager = BiomeResonanceManager.Instance;
         if (gameManager == null || !gameManager.ShowFallbackHUD) return;
-
         if (inventoryManager == null) inventoryManager = gameManager.inventoryManager;
 
         Color prevColor = GUI.color;
-
         if (showTopLeftResonanceAndNightmare)
         {
             DrawTopLeftResonanceAndNightmare();
         }
-
         if (showTopRightThreatOrbs && tracker != null)
         {
             DrawTopRightThreatOrbsAndPiP();
         }
-
         if (showSmallCostBadgeOnSlots && gameManager.currentState == GameState.MacroPlan && inventoryManager != null)
         {
             DrawMinimalSlotCostBadges();
         }
-
         GUI.color = prevColor;
     }
 
@@ -143,8 +152,8 @@ private void UpdatePiPCameraPosition()
         float panelX = 16f;
         float panelY = 16f;
         float panelWidth = 320f;
-
         List<BiomeWeightEntry> visibleBiomes = new List<BiomeWeightEntry>();
+
         if (resonanceManager != null && resonanceManager.resonances != null)
         {
             for (int i = 0; i < resonanceManager.resonances.Count; i++)
@@ -164,12 +173,10 @@ private void UpdatePiPCameraPosition()
         GUI.Box(new Rect(panelX, panelY, panelWidth, totalHeight), GUIContent.none);
 
         float currentY = panelY + 6f;
-
         if (biomeCount > 0)
         {
             EnsureCircleTexture();
             float slotWidth = (panelWidth - 16f) / biomeCount;
-
             GUIStyle resStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 12,
@@ -181,8 +188,8 @@ private void UpdatePiPCameraPosition()
             {
                 BiomeWeightEntry entry = visibleBiomes[i];
                 float itemX = panelX + 8f + i * slotWidth;
-
                 Color biomeCol = GridManager.Instance != null ? GridManager.Instance.GetZoneColor(entry.zoneType) : Color.green;
+
                 GUI.color = biomeCol;
                 GUI.DrawTexture(new Rect(itemX, currentY + 4f, 16f, 16f), circleTex);
 
@@ -194,7 +201,6 @@ private void UpdatePiPCameraPosition()
                 }
                 GUI.Label(new Rect(itemX + 20f, currentY, slotWidth - 20f, 24f), text, resStyle);
             }
-
             currentY += 28f;
         }
 
@@ -225,12 +231,10 @@ private void UpdatePiPCameraPosition()
         if (orbs == null || orbs.Count == 0) return;
 
         EnsureCircleTexture();
-
         float orbSize = 62f;
         float spacing = 12f;
         float rightMargin = 20f;
         float topY = 16f;
-
         float totalWidth = orbs.Count * orbSize + (orbs.Count - 1) * spacing;
         float startX = Screen.width - totalWidth - rightMargin;
 
@@ -238,10 +242,8 @@ private void UpdatePiPCameraPosition()
         {
             ThreatOrbEntry orb = orbs[i];
             bool isSelected = (tracker.SelectedOrbIndex == i);
-
             float scaleBoost = orb.pulseAnimTimer * 8f + (isSelected ? 6f : 0f);
             float currentSize = orbSize + scaleBoost;
-
             float cx = startX + i * (orbSize + spacing) - scaleBoost * 0.5f;
             float cy = topY - scaleBoost * 0.5f;
             Rect orbRect = new Rect(cx, cy, currentSize, currentSize);
@@ -295,7 +297,6 @@ private void UpdatePiPCameraPosition()
 
         float alpha = tracker.CurrentPipAlpha;
         ThreatOrbEntry inspectedOrb = tracker.SelectedOrb;
-
         if (alpha > 0.01f)
         {
             bool isAutoTrigger = tracker.PipActiveTimer > 0.01f;
@@ -316,7 +317,12 @@ private void UpdatePiPCameraPosition()
             GUI.Box(new Rect(frameX, frameY, frameWidth, frameHeight), GUIContent.none);
 
             GUI.color = new Color(1f, 1f, 1f, alpha);
-            GUIStyle headerStyle = new GUIStyle(GUI.skin.label) { fontSize = 11, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            GUIStyle headerStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
             GUI.Label(new Rect(frameX + 4f, frameY + 4f, frameWidth - 8f, 20f), headerText, headerStyle);
 
             if (pipRenderTexture != null)
@@ -333,7 +339,6 @@ private void UpdatePiPCameraPosition()
         if (inventoryManager.uiSlotTransforms == null) return;
 
         EnsureCircleTexture();
-
         GUIStyle badgeTextStyle = new GUIStyle(GUI.skin.label)
         {
             fontSize = 12,
@@ -346,13 +351,11 @@ private void UpdatePiPCameraPosition()
             if (i >= inventoryManager.hotbarSlots.Length) break;
             ShapeData card = inventoryManager.hotbarSlots[i];
             RectTransform slotRect = inventoryManager.uiSlotTransforms[i];
-
             if (card == null || slotRect == null || !slotRect.gameObject.activeInHierarchy) continue;
 
             Vector3 screenPos = slotRect.position;
             float guiX = screenPos.x;
             float guiY = Screen.height - screenPos.y + 34f;
-
             float badgeSize = 22f;
             Rect badgeRect = new Rect(guiX - badgeSize * 0.5f, guiY - badgeSize * 0.5f, badgeSize, badgeSize);
 
@@ -368,7 +371,6 @@ private void UpdatePiPCameraPosition()
     private static void EnsureCircleTexture()
     {
         if (circleTex != null) return;
-
         int size = 64;
         circleTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
         circleTex.wrapMode = TextureWrapMode.Clamp;

@@ -182,6 +182,7 @@ public class MacroGridManager : MonoBehaviour
         visitedRooms.Add(startCoordinate);
 
         UpdateActiveRooms(currentCoordinate);
+        SyncBiomeBackground(currentCoordinate);
 
         if (MacroSlimeMarker.Instance != null)
         {
@@ -414,6 +415,7 @@ public class MacroGridManager : MonoBehaviour
         Vector3 previousPos = (playerTransform != null) ? playerTransform.position : Vector3.zero;
 
         UpdateActiveRooms(targetCoord);
+        SyncBiomeBackground(targetCoord);
 
         if (MacroSlimeMarker.Instance != null)
         {
@@ -495,6 +497,7 @@ public class MacroGridManager : MonoBehaviour
         Vector3 previousPos = (playerTransform != null) ? playerTransform.position : Vector3.zero;
 
         UpdateActiveRooms(targetCoord);
+        SyncBiomeBackground(targetCoord);
 
         if (MacroSlimeMarker.Instance != null)
         {
@@ -560,6 +563,22 @@ public class MacroGridManager : MonoBehaviour
         }
     }
 
+    private void SyncBiomeBackground(Vector2Int coord)
+    {
+        if (BiomeBackgroundController.Instance == null || GridManager.Instance == null || GridManager.Instance.grid == null)
+            return;
+
+        if (coord.x < 0 || coord.x >= GridManager.Instance.width ||
+            coord.y < 0 || coord.y >= GridManager.Instance.height)
+            return;
+
+        GridCell cell = GridManager.Instance.grid[coord.x, coord.y];
+        if (cell != null)
+        {
+            BiomeBackgroundController.Instance.SetBiome(cell.zoneType, forceReset: true);
+        }
+    }
+
     public Vector3 GetWorldPosition(Vector2Int gridCoord)
     {
         return new Vector3(gridCoord.x * roomSpacing, gridCoord.y * roomSpacing, 0f);
@@ -622,6 +641,7 @@ public class MacroGridManager : MonoBehaviour
             currentCoordinate = fallbackCoord;
             visitedRooms.Add(fallbackCoord);
             UpdateActiveRooms(currentCoordinate);
+            SyncBiomeBackground(currentCoordinate);
 
             if (MacroSlimeMarker.Instance != null)
             {

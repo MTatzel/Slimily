@@ -15,13 +15,15 @@ public class BossMacroBehaviorController : MonoBehaviour
     [SerializeField] private Vector2Int currentTargetCoord;
     [SerializeField] private bool hasValidTarget = false;
 
-    public static event Action<BossProfile, BossPhaseConfig> OnBossPhaseChanged;
+    public static event Action<BossProfile, BossPhaseConfig, bool> OnBossPhaseChanged;
+    public static event Action<BossProfile, BossPhaseConfig, Vector2Int> OnBossTurnExecuted;
 
     private BossPhaseConfig currentPhase;
     private Vector3 desiredLocalPos;
     private bool isMovingVisually = false;
 
     public int TicksUntilNextAction => ticksUntilNextAction;
+    public int CurrentPhaseInterval => currentPhase != null ? Mathf.Max(1, currentPhase.actionTickInterval) : 4;
     public Vector2Int CurrentTargetCoord => currentTargetCoord;
     public bool HasValidTarget => hasValidTarget;
     public BossPhaseConfig CurrentPhase => currentPhase;
@@ -74,13 +76,21 @@ public class BossMacroBehaviorController : MonoBehaviour
         }
     }
 
+    public void DelayNextAction(int extraTicks)
+    {
+        if (extraTicks <= 0 || BossDirector.Instance == null || !BossDirector.Instance.HasActiveBoss)
+            return;
+
+        ticksUntilNextAction += extraTicks;
+    }
+
     private void HandleBossSpawned(BossProfile profile, GameObject bossObj, Vector2Int spawnCoord)
     {
         actionsPerformed = 0;
         isMovingVisually = false;
 
-        UpdatePhase(profile, forceNotify: true);
-        ticksUntilNextAction = currentPhase != null ? Mathf.Max(1, currentPhase.actionTickInterval) : 4;
+        UpdatePhase(profile, isInitialPhase: true);
+        ticksUntilNextAction = CurrentPhaseInterval;
 
         SelectAndTelegraphNextTarget();
     }
@@ -100,28 +110,26 @@ public class BossMacroBehaviorController : MonoBehaviour
         BossProfile profile = BossDirector.Instance.ActiveProfile;
         if (profile == null) return;
 
-        UpdatePhase(profile, forceNotify: false);
+        UpdatePhase(profile, isInitialPhase: false);
 
         Vector2Int bossCoord = BossDirector.Instance.ActiveBossCoord;
         Vector2Int actionTarget = hasValidTarget ? currentTargetCoord : bossCoord;
 
         ClearCurrentTelegraph();
 
-        // 1. Bewegung gemäß Phasen-Konfiguration
         int steps = currentPhase != null ? currentPhase.stepsPerTurn : 1;
         for (int s = 0; s < steps; s++)
         {
             Vector2Int nextStep = StepTowards(bossCoord, actionTarget);
             if (nextStep == bossCoord) break;
-            bossCoord = nextStep;
+            bossCoord = ClampCoordForFootprint(nextStep, profile.SafeFootprint);
         }
 
         if (bossCoord != BossDirector.Instance.ActiveBossCoord)
         {
-            MoveBossToCoordinate(bossCoord);
+            MoveBossToCoordinate(bossCoord, profile.SafeFootprint);
         }
 
-        // 2. Alle eingehängten Action-Bausteine der aktuellen Phase ausführen
         BossActionContext ctx = BuildContext(profile, bossCoord, actionTarget);
         if (currentPhase != null && currentPhase.actions != null)
         {
@@ -134,16 +142,20 @@ public class BossMacroBehaviorController : MonoBehaviour
             }
         }
 
+        if (BiomeResonanceManager.Instance != null)
+        {
+            BiomeResonanceManager.Instance.OnBossPulseTriggered();
+        }
+
         actionsPerformed++;
 
-        // 3. Sieg-/Rückzugsbedingung prüfen
+        OnBossTurnExecuted?.Invoke(profile, currentPhase, actionTarget);
+
         if (CheckVictoryConditions()) return;
 
-        // 4. Prüfen, ob jetzt eine neue Phase beginnt
-        UpdatePhase(profile, forceNotify: false);
+        UpdatePhase(profile, isInitialPhase: false);
 
-        // 5. Nächsten Countdown starten & neues Ziel ankündigen
-        ticksUntilNextAction = currentPhase != null ? Mathf.Max(1, currentPhase.actionTickInterval) : 4;
+        ticksUntilNextAction = CurrentPhaseInterval;
         SelectAndTelegraphNextTarget();
     }
 
@@ -178,25 +190,27 @@ public class BossMacroBehaviorController : MonoBehaviour
         return false;
     }
 
-    private void UpdatePhase(BossProfile profile, bool forceNotify)
+    private void UpdatePhase(BossProfile profile, bool isInitialPhase)
     {
         BossPhaseConfig nextPhase = profile.GetPhaseForActionCount(actionsPerformed);
         if (nextPhase == null) return;
 
-        if (forceNotify || nextPhase != currentPhase)
+        if (isInitialPhase || nextPhase != currentPhase)
         {
             currentPhase = nextPhase;
             currentPhaseName = currentPhase.phaseName;
 
-            // Farbe am Boss-Sprite anpassen (falls vorhanden)
-            if (BossDirector.Instance.ActiveBossObject != null)
+            if (BossDirector.Instance.ActiveBossObject != null && profile.bossPrefab == null)
             {
                 var sr = BossDirector.Instance.ActiveBossObject.GetComponentInChildren<SpriteRenderer>();
-                if (sr != null) sr.color = currentPhase.phaseColor;
+                if (sr != null && currentPhase.phaseColor.a > 0.05f)
+                {
+                    sr.color = currentPhase.phaseColor;
+                }
             }
 
             Debug.Log($"[BossPhase] {profile.displayName} wechselt in '{currentPhase.phaseName}'!");
-            OnBossPhaseChanged?.Invoke(profile, currentPhase);
+            OnBossPhaseChanged?.Invoke(profile, currentPhase, isInitialPhase);
         }
     }
 
@@ -209,7 +223,6 @@ public class BossMacroBehaviorController : MonoBehaviour
         Vector2Int bossCoord = BossDirector.Instance.ActiveBossCoord;
         BossActionContext ctx = BuildContext(profile, bossCoord, bossCoord);
 
-        // Erste Action in der Phase, die ein Ziel vorschlägt, bestimmt das Telegraphing
         if (currentPhase != null && currentPhase.actions != null)
         {
             for (int i = 0; i < currentPhase.actions.Count; i++)
@@ -225,7 +238,6 @@ public class BossMacroBehaviorController : MonoBehaviour
             }
         }
 
-        // Fallback: Spieler-Position anvisieren
         currentTargetCoord = ctx.SlimeCoord;
         hasValidTarget = true;
         SetCellTargeted(currentTargetCoord, true);
@@ -259,14 +271,20 @@ public class BossMacroBehaviorController : MonoBehaviour
             return from + new Vector2Int(0, delta.y > 0 ? 1 : -1);
     }
 
-    private void MoveBossToCoordinate(Vector2Int newCoord)
+    private Vector2Int ClampCoordForFootprint(Vector2Int coord, Vector2Int footprint)
+    {
+        if (GridManager.Instance == null) return coord;
+        int maxX = Mathf.Max(0, GridManager.Instance.width - footprint.x);
+        int maxY = Mathf.Max(0, GridManager.Instance.height - footprint.y);
+        return new Vector2Int(Mathf.Clamp(coord.x, 0, maxX), Mathf.Clamp(coord.y, 0, maxY));
+    }
+
+    private void MoveBossToCoordinate(Vector2Int newCoord, Vector2Int footprint)
     {
         if (GridManager.Instance == null || BossDirector.Instance == null) return;
 
         BossDirector.Instance.UpdateActiveBossCoordinate(newCoord);
-
-        float offset = GridManager.Instance.offset > 0.01f ? GridManager.Instance.offset : 1.1f;
-        desiredLocalPos = new Vector3(newCoord.x * offset, newCoord.y * offset, -0.6f);
+        desiredLocalPos = BossDirector.Instance.GetFootprintCenterLocalPosition(newCoord, footprint);
         isMovingVisually = true;
     }
 

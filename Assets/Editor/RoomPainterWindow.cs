@@ -48,6 +48,7 @@ public class RoomPainterWindow : EditorWindow
     [SerializeField] private Room referenceRoomPrefab;
     [SerializeField] private TileBase wallRuleTile;
     [SerializeField] private TileBase hazardRuleTile;
+    [SerializeField] private GameObject backgroundPrefab;
     [SerializeField] private string groundLayerName = "Ground";
     [SerializeField] private string hazardTagName = "Hazard";
 
@@ -266,6 +267,10 @@ public class RoomPainterWindow : EditorWindow
         wallRuleTile = (TileBase)EditorGUILayout.ObjectField("Wand RuleTile / Tile", wallRuleTile, typeof(TileBase), false);
         hazardRuleTile = (TileBase)EditorGUILayout.ObjectField("Hazard RuleTile / Tile", hazardRuleTile, typeof(TileBase), false);
         EditorGUILayout.EndHorizontal();
+
+        backgroundPrefab = (GameObject)EditorGUILayout.ObjectField(
+            new GUIContent("Hintergrund-Prefab (Parallax)", "Optionales Biome-Hintergrund-Prefab (z.B. BG_Forest), wird als Nested Prefab angehängt."),
+            backgroundPrefab, typeof(GameObject), false);
 
         EditorGUILayout.EndVertical();
     }
@@ -809,6 +814,25 @@ public class RoomPainterWindow : EditorWindow
         levelBoundsCol.isTrigger = true;
         levelBoundsCol.offset = new Vector2(offsetX + gridWidth * 0.5f, offsetY + gridHeight * 0.5f);
         levelBoundsCol.size = new Vector2(gridWidth, gridHeight);
+
+        // 4b. HINTERGRUND (NESTED PREFAB)
+        if (backgroundPrefab != null)
+        {
+            Transform existingBg = roomInstance.transform.Find("Background");
+            if (existingBg != null)
+            {
+                DestroyImmediate(existingBg.gameObject);
+            }
+
+            GameObject bgInstance = (GameObject)PrefabUtility.InstantiatePrefab(backgroundPrefab, roomInstance.transform);
+            if (bgInstance == null)
+            {
+                bgInstance = Instantiate(backgroundPrefab, roomInstance.transform);
+            }
+            bgInstance.name = "Background";
+            bgInstance.transform.localPosition = Vector3.zero;
+            bgInstance.transform.SetAsFirstSibling();
+        }
 
         // 5. SERIALISIEREN
         SerializedObject roomSO = new SerializedObject(roomInstance);
