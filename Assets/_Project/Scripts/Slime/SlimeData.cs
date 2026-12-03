@@ -1,5 +1,17 @@
 using UnityEngine;
 
+public enum BlobAimMode
+{
+    Instant8Way,
+    TapOrHoldAim
+}
+
+public enum SprintMode
+{
+    HoldSteady,
+    BurstThenHold
+}
+
 [CreateAssetMenu(fileName = "SlimeData", menuName = "Slimily/Slime Data")]
 public class SlimeData : ScriptableObject
 {
@@ -19,6 +31,15 @@ public class SlimeData : ScriptableObject
     public float airAcceleration = 38f;
     public float airDeceleration = 5f;
 
+    [Header("Sprint")]
+    public SprintMode sprintMode = SprintMode.HoldSteady;
+    public float sprintSpeed = 11.5f;
+    public float sprintAcceleration = 90f;
+    [Tooltip("Nur für BurstThenHold: Multiplikator auf sprintSpeed beim kurzen Antritt")]
+    [Range(1.0f, 2.0f)] public float sprintBurstSpeedMultiplier = 1.35f;
+    public float sprintBurstDuration = 0.16f;
+    public float sprintBurstCooldown = 0.45f;
+
     [Header("Jumping & Coyote Time")]
     public float jumpVelocity = 14f;
     [Range(0.5f, 1.0f)] public float jumpCutMultiplier = 0.85f;
@@ -34,6 +55,22 @@ public class SlimeData : ScriptableObject
     [Range(0f, 5f)] public float floatFallSpeed = 0.6f;
     public float floatBrakeAcceleration = 85f;
     [Range(1.1f, 1.8f)] public float balloonScaleMultiplier = 1.35f;
+
+    [Header("Blob-Wurf & Klebe-Punkt")]
+    public BlobAimMode blobAimMode = BlobAimMode.TapOrHoldAim;
+    public float blobThrowSpeed = 24f;
+    public float blobMaxRange = 7.5f;
+    public float blobRecallSpeed = 32f;
+    public float blobRadius = 0.28f;
+    public bool blobReturnOnMaxRange = true;
+    [Tooltip("Wenn leer (Nothing), wird automatisch der groundLayer genutzt")]
+    public LayerMask blobStickLayer;
+    [Tooltip("Ab dieser Haltedauer startet im Hybrid-Modus die Ziel-Linie")]
+    public float blobAimHoldThreshold = 0.14f;
+    [Range(0.1f, 1f)] public float blobAimTimeScale = 1f;
+    public float blobBounceVelocity = 14.5f;
+    public float blobInteractRadius = 0.75f;
+    public float blobPostThrowGraceTime = 0.12f;
 
     [Header("Äußere Ecken (270° Wrapping)")]
     [Range(0.3f, 1.2f)] public float outerCornerSpeedMultiplier = 0.78f;

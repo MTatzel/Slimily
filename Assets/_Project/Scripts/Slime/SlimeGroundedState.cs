@@ -40,6 +40,44 @@ public class SlimeGroundedState : SlimeState
             return;
         }
 
+        // Sprint-Status aktualisieren
+        Abilities.IsSprinting = Abilities.canSprint && Input.SprintHeld;
+
+        if (!Abilities.IsSprinting)
+            Abilities.CancelSprintBurst();
+
+        // Variante 2 (BurstThenHold): Kurzer Antritt beim Drücken von Sprint am Boden
+        if (Input.SprintPressedThisFrame && Abilities.CanTriggerSprintBurst())
+        {
+            Vector2 normal = Motor.EffectiveSurfaceNormal;
+            Vector2 tangent = Motor.IsOnOuterCorner
+                ? Motor.OuterCornerDiagonalTangent
+                : new Vector2(normal.y, -normal.x);
+
+            float burstSign = 0f;
+            if (isTraversing && Mathf.Abs(currentTraverseSign) > 0.01f)
+            {
+                burstSign = currentTraverseSign;
+            }
+            else if (Input.MoveInput.sqrMagnitude > 0.04f)
+            {
+                float proj = Vector2.Dot(Input.MoveInput, tangent);
+                if (Mathf.Abs(proj) > 0.1f) burstSign = Mathf.Sign(proj);
+            }
+            else
+            {
+                float facingProj = Vector2.Dot(Abilities.LastFacingDirection, tangent);
+                if (Mathf.Abs(facingProj) > 0.1f) burstSign = Mathf.Sign(facingProj);
+            }
+
+            if (Mathf.Abs(burstSign) > 0.01f)
+            {
+                Abilities.TriggerSprintBurst();
+                Motor.Velocity = new Vector2(burstSign * Abilities.GetCurrentMoveSpeed(), 0f);
+                Visuals.ApplySquashAndStretch(1.22f, 0.82f);
+            }
+        }
+
         Vector2 surfaceNormal = Motor.EffectiveSurfaceNormal;
         bool isOuterCorner = Motor.IsOnOuterCorner;
         bool isCeiling = !isOuterCorner && surfaceNormal.y < -0.5f;
@@ -59,7 +97,7 @@ public class SlimeGroundedState : SlimeState
                 {
                     downHoldTimer = 0f;
                     Motor.TriggerDetach(surfaceNormal);
-                    Motor.Velocity = new Vector2(Input.MoveInput.x * data.moveSpeed, -3f);
+                    Motor.Velocity = new Vector2(Input.MoveInput.x * Abilities.GetCurrentMoveSpeed(), -3f);
                     stateMachine.ChangeState(controller.AirborneState);
                     return;
                 }
@@ -84,6 +122,8 @@ public class SlimeGroundedState : SlimeState
 
         float stretch = (data != null) ? data.jumpStretchAmount : 0.16f;
         Visuals.ApplySquashAndStretch(1f - stretch * 0.7f, 1f + stretch);
+
+        float currentSpeed = Abilities.GetCurrentMoveSpeed();
 
         if (isOuterCorner)
         {
@@ -112,7 +152,7 @@ public class SlimeGroundedState : SlimeState
 
         if (isCeiling)
         {
-            float airMoveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
+            float airMoveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * currentSpeed : Motor.Velocity.x;
             Motor.Velocity = new Vector2(airMoveX, -data.jumpVelocity * 0.55f);
         }
         else if (isWall)
@@ -125,7 +165,7 @@ public class SlimeGroundedState : SlimeState
         else
         {
             float currentTangentSpeed = Motor.Velocity.x * surfaceNormal.y;
-            float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : currentTangentSpeed;
+            float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * currentSpeed : currentTangentSpeed;
             Motor.Velocity = new Vector2(moveX, data.jumpVelocity);
         }
 
@@ -185,13 +225,17 @@ public class SlimeGroundedState : SlimeState
             }
 
             if (isTraversing)
-                targetSpeed = currentTraverseSign * data.moveSpeed * Motor.CornerSpeedMultiplier;
+                targetSpeed = currentTraverseSign * Abilities.GetCurrentMoveSpeed() * Motor.CornerSpeedMultiplier;
         }
 
         Abilities.UpdateFacingDirection(input, tangent, currentTraverseSign);
 
         Vector2 vel = Motor.Velocity;
-        float accel = (Mathf.Abs(targetSpeed) > 0.01f) ? data.groundAcceleration : data.groundDeceleration;
+        float groundAccel = Abilities.IsSprinting && data != null && data.sprintAcceleration > 1f
+            ? data.sprintAcceleration
+            : data.groundAcceleration;
+
+        float accel = (Mathf.Abs(targetSpeed) > 0.01f) ? groundAccel : data.groundDeceleration;
         vel.x = Mathf.MoveTowards(vel.x, targetSpeed, accel * Time.fixedDeltaTime);
         vel.y = 0f;
         Motor.Velocity = vel;

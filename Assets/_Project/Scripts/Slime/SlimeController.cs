@@ -7,6 +7,7 @@ public class SlimeController : MonoBehaviour
 {
     [SerializeField] private SlimeData data;
     [SerializeField] private Transform visualTransform;
+    [SerializeField] private SlimeBlob blobPrefab;
 
     [Header("Buffers & Settings")]
     [SerializeField] private float jumpBufferDuration = 0.12f;
@@ -17,10 +18,12 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
+    public SlimeBlobThrower BlobThrower { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
+    public SlimeBlobClingState BlobClingState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
     public bool IsInvincible => invincibilityTimer > 0f;
@@ -36,15 +39,18 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
+        BlobThrower = GetComponent<SlimeBlobThrower>() ?? gameObject.AddComponent<SlimeBlobThrower>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
+        BlobThrower.Initialize(this, data, blobPrefab);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
+        BlobClingState = new SlimeBlobClingState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
     }
@@ -71,6 +77,7 @@ public class SlimeController : MonoBehaviour
     {
         Input.ReadInput();
         Motor.TickTimers(Time.deltaTime);
+        Abilities.TickTimers(Time.deltaTime);
 
         if (Motor.IsGrounded)
             coyoteTimer = (data != null && data.coyoteTimeDuration > 0f) ? data.coyoteTimeDuration : 0.1f;
@@ -80,6 +87,7 @@ public class SlimeController : MonoBehaviour
         if (invincibilityTimer > 0f)
             invincibilityTimer -= Time.deltaTime;
 
+        BlobThrower.Tick(Time.unscaledDeltaTime);
         StateMachine.Update();
         Visuals.UpdateVisuals(invincibilityTimer);
     }
@@ -87,8 +95,18 @@ public class SlimeController : MonoBehaviour
     private void FixedUpdate()
     {
         StateMachine.FixedUpdate();
+
+        if (StateMachine.CurrentState == BlobClingState)
+            return;
+
         bool isGroundedMode = StateMachine.CurrentState == GroundedState;
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
+    }
+
+    public void EnterBlobCling(SlimeBlob blob)
+    {
+        BlobClingState.SetTargetBlob(blob);
+        StateMachine.ChangeState(BlobClingState);
     }
 
     private void HandleLandedOnSurface(Vector2 landedNormal)

@@ -20,6 +20,9 @@ public class SlimeAirborneState : SlimeState
 
     public override void FrameUpdate()
     {
+        // Sprint-Status in der Luft mitführen (für sauber übernommenes Momentum)
+        Abilities.IsSprinting = Abilities.canSprint && Input.SprintHeld;
+
         // 1. Coyote-Time-Sprung
         if (Input.HasBufferedJump && controller.HasCoyoteTime)
         {
@@ -54,7 +57,8 @@ public class SlimeAirborneState : SlimeState
         float stretch = (data != null) ? data.jumpStretchAmount : 0.16f;
         Visuals.ApplySquashAndStretch(1f - stretch * 0.8f, 1f + stretch * 1.1f);
 
-        float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
+        float maxSpeed = Abilities.GetCurrentMoveSpeed();
+        float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * maxSpeed : Motor.Velocity.x;
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
         Abilities.IsBalloonFloating = false;
@@ -101,6 +105,7 @@ public class SlimeAirborneState : SlimeState
 
         float accel = data.airAcceleration * airBoost;
         float decel = (data != null && data.airDeceleration >= 0f) ? data.airDeceleration : 5f;
-        ApplyHorizontalMovement(accel, decel);
+        float maxSpeed = Abilities.GetCurrentMoveSpeed();
+        ApplyHorizontalMovement(accel, decel, maxSpeed);
     }
 }

@@ -23,10 +23,10 @@ public abstract class SlimeState
     public virtual void FrameUpdate() { }
     public virtual void PhysicsUpdate() { }
 
-    protected void ApplyHorizontalMovement(float accel, float decel)
+    protected void ApplyHorizontalMovement(float accel, float decel, float maxSpeed)
     {
         float inputX = Input.MoveInput.x;
-        float targetSpeed = inputX * data.moveSpeed;
+        float targetSpeed = inputX * maxSpeed;
         Vector2 vel = Motor.Velocity;
 
         float rate;

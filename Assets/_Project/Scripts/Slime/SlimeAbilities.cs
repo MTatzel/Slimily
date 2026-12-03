@@ -3,9 +3,10 @@ using UnityEngine;
 public class SlimeAbilities : MonoBehaviour
 {
     [Header("Metroidvania-Freischaltungen")]
+    public bool canSprint = true;
     public bool canThrowBlob = true;
     public bool canBalloonFloat = true;
-    public bool canWallClimb = true;
+    public bool canWallClimb = false;
     public bool canDoubleJump = false;
     public bool canCeilingClimb = false;
 
@@ -13,6 +14,12 @@ public class SlimeAbilities : MonoBehaviour
     public int RemainingAirJumps { get; private set; }
     public float RemainingFloatTime { get; private set; }
     public bool IsBalloonFloating { get; set; }
+    public bool HasUsedBlobReset { get; private set; }
+
+    public bool IsSprinting { get; set; }
+    public float SprintBurstTimer { get; private set; }
+    public float SprintBurstCooldownTimer { get; private set; }
+    public bool IsInSprintBurst => SprintBurstTimer > 0f;
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -22,6 +29,15 @@ public class SlimeAbilities : MonoBehaviour
     {
         data = slimeData;
         ResetAllCharges();
+    }
+
+    public void TickTimers(float deltaTime)
+    {
+        if (SprintBurstTimer > 0f)
+            SprintBurstTimer = Mathf.Max(0f, SprintBurstTimer - deltaTime);
+
+        if (SprintBurstCooldownTimer > 0f)
+            SprintBurstCooldownTimer = Mathf.Max(0f, SprintBurstCooldownTimer - deltaTime);
     }
 
     public void UpdateFacingDirection(Vector2 moveInput, Vector2 currentTangent, float currentTraverseSign)
@@ -51,6 +67,12 @@ public class SlimeAbilities : MonoBehaviour
 
     public void ResetAllCharges()
     {
+        RefreshAirChargesFromBlob();
+        HasUsedBlobReset = false;
+    }
+
+    public void RefreshAirChargesFromBlob()
+    {
         int maxJumps = (data != null) ? Mathf.Max(1, data.maxAirJumps) : 1;
         float maxFloat = (data != null && data.maxFloatDuration > 0f) ? data.maxFloatDuration : 1.25f;
 
@@ -58,6 +80,46 @@ public class SlimeAbilities : MonoBehaviour
         RemainingFloatTime = maxFloat;
         IsBalloonFloating = false;
     }
+
+    // --- Sprint ---
+    public bool CanTriggerSprintBurst()
+    {
+        return canSprint
+            && data != null
+            && data.sprintMode == SprintMode.BurstThenHold
+            && SprintBurstCooldownTimer <= 0f;
+    }
+
+    public void TriggerSprintBurst()
+    {
+        if (data == null) return;
+        SprintBurstTimer = Mathf.Max(0.05f, data.sprintBurstDuration);
+        SprintBurstCooldownTimer = Mathf.Max(SprintBurstTimer, data.sprintBurstCooldown);
+    }
+
+    public void CancelSprintBurst()
+    {
+        SprintBurstTimer = 0f;
+    }
+
+    public float GetCurrentMoveSpeed()
+    {
+        if (data == null) return 8f;
+
+        float baseSprint = data.sprintSpeed > data.moveSpeed ? data.sprintSpeed : data.moveSpeed * 1.4f;
+
+        if (IsInSprintBurst)
+            return baseSprint * Mathf.Max(1f, data.sprintBurstSpeedMultiplier);
+
+        if (IsSprinting)
+            return baseSprint;
+
+        return data.moveSpeed;
+    }
+
+    // --- Anti-Sequence-Break: 1x Klebe-Sprung-Reset pro Bodenkontakt ---
+    public bool CanUseBlobReset() => !HasUsedBlobReset;
+    public void ConsumeBlobReset() => HasUsedBlobReset = true;
 
     // --- Doppelsprung ---
     public bool CanUseDoubleJump() => canDoubleJump && RemainingAirJumps > 0;
