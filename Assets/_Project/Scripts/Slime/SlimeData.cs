@@ -1,22 +1,10 @@
 using UnityEngine;
 
-public enum BlobAimMode
-{
-    Instant8Way,
-    TapOrHoldAim
-}
-
-public enum SprintMode
-{
-    HoldSteady,
-    BurstThenHold
-}
-
 [CreateAssetMenu(fileName = "SlimeData", menuName = "Slimily/Slime Data")]
 public class SlimeData : ScriptableObject
 {
     [Header("Gravity & Air")]
-    public float gravity = -35f;
+    public float gravity = -30f;
     public float maxFallSpeed = 20f;
 
     [Tooltip("Ab welcher vertikalen Geschwindigkeit nahe 0 der Scheitelpunkt (Apex) aktiv wird")]
@@ -24,31 +12,62 @@ public class SlimeData : ScriptableObject
     [Range(0.3f, 1f)] public float apexGravityMultiplier = 0.72f;
     public float apexAirAccelerationMultiplier = 1.25f;
 
-    [Header("Movement")]
-    public float moveSpeed = 8f;
-    public float groundAcceleration = 70f;
-    public float groundDeceleration = 65f;
-    public float airAcceleration = 38f;
+    [Header("Movement (Normal-Form)")]
+    public float moveSpeed = 7.5f;
+    public float groundAcceleration = 55f;
+    public float groundDeceleration = 55f;
+    public float airAcceleration = 34f;
     public float airDeceleration = 5f;
 
-    [Header("Sprint")]
-    public SprintMode sprintMode = SprintMode.HoldSteady;
-    public float sprintSpeed = 11.5f;
-    public float sprintAcceleration = 90f;
-    [Tooltip("Nur für BurstThenHold: Multiplikator auf sprintSpeed beim kurzen Antritt")]
-    [Range(1.0f, 2.0f)] public float sprintBurstSpeedMultiplier = 1.35f;
-    public float sprintBurstDuration = 0.16f;
-    public float sprintBurstCooldown = 0.45f;
+    [Header("Kugel-Form (Rollen & Elastisch Abprallen)")]
+    public float rollSpeed = 10.5f;
+    public float rollAcceleration = 45f;
+    [Tooltip("Trägeres Ausrollen am Boden in Kugel-Form")]
+    public float ballGroundDeceleration = 18f;
+    [Tooltip("Stark reduzierte Luftkontrolle im Flummi-Modus")]
+    public float ballAirAcceleration = 12f;
+    public float ballAirDeceleration = 2f;
+    [Tooltip("Mindestzeit zwischen zwei Formwechseln (verhindert Spamming)")]
+    public float ballModeSwitchCooldown = 0.18f;
+    [Range(0.7f, 1.0f)] public float ballModeScaleMultiplier = 0.88f;
+    public float ballRollRotationSpeed = 65f;
+    public Color ballModeTint = new Color(0.75f, 1f, 0.85f, 1f);
+    [Tooltip("Optionales Kreis-Sprite für die Kugel-Form (leer lassen = automatischer Fallback-Kreis)")]
+    public Sprite ballSprite;
+
+    [Header("8-Richtungen-Dash")]
+    public float dashSpeed = 20f;
+    public float dashDuration = 0.15f;
+    public float dashEndSpeed = 8.5f;
+    public float dashCooldown = 0.14f;
+    public int maxAirDashes = 1;
+
+    [Header("Elastisches Abprallen (Kugel-Form / Unten-Dash)")]
+    [Tooltip("Absprungkraft beim Unten-Dash am Boden oder Boden-Aufprall aus dem Dash")]
+    public float downDashSuperJumpVelocity = 17.5f;
+    [Tooltip("Horizontaler Rückprall beim Wand-Ricochet in Kugel-Form")]
+    public float wallBounceHorizontalSpeed = 11.5f;
+    [Tooltip("Vertikaler Aufwärtsschub beim Wand-Ricochet in Kugel-Form")]
+    public float wallBounceVerticalSpeed = 13.5f;
+    public float ceilingBounceSpeed = 10f;
+    [Tooltip("Mindest-Fallgeschwindigkeit für elastischen Boden-Bounce ohne Dash")]
+    public float minFloorBounceImpactSpeed = 11f;
+    [Tooltip("Mindest-Seitwärtsgeschwindigkeit für elastischen Wand-Bounce ohne Dash")]
+    public float minWallBounceImpactSpeed = 5f;
+    [Range(0.5f, 1.1f)] public float floorBounceRestitution = 0.85f;
+    [Tooltip("Lädt den Dash bei einem elastischen Wand-/Boden-Abprall wieder auf (für Ping-Pong-Passagen)")]
+    public bool resetDashOnElasticBounce = true;
+    public int maxElasticBounceChains = 2;
 
     [Header("Jumping & Coyote Time")]
-    public float jumpVelocity = 14f;
+    public float jumpVelocity = 13.5f;
     [Range(0.5f, 1.0f)] public float jumpCutMultiplier = 0.85f;
     [Range(1.0f, 3.0f)] public float lowJumpGravityMultiplier = 1.75f;
     public float coyoteTimeDuration = 0.1f;
 
-    [Header("Doppelsprung")]
+    [Header("Doppelsprung (optionales Upgrade)")]
     public int maxAirJumps = 1;
-    public float doubleJumpVelocity = 12.8f;
+    public float doubleJumpVelocity = 12.5f;
 
     [Header("Ballon-Schweben (Sprungtaste halten)")]
     public float maxFloatDuration = 1.25f;
@@ -56,37 +75,23 @@ public class SlimeData : ScriptableObject
     public float floatBrakeAcceleration = 85f;
     [Range(1.1f, 1.8f)] public float balloonScaleMultiplier = 1.35f;
 
-    [Header("Blob-Wurf & Klebe-Punkt")]
-    public BlobAimMode blobAimMode = BlobAimMode.TapOrHoldAim;
-    public float blobThrowSpeed = 24f;
-    public float blobMaxRange = 7.5f;
-    public float blobRecallSpeed = 32f;
-    public float blobRadius = 0.28f;
-    public bool blobReturnOnMaxRange = true;
-    [Tooltip("Wenn leer (Nothing), wird automatisch der groundLayer genutzt")]
-    public LayerMask blobStickLayer;
-    [Tooltip("Ab dieser Haltedauer startet im Hybrid-Modus die Ziel-Linie")]
-    public float blobAimHoldThreshold = 0.14f;
-    [Range(0.1f, 1f)] public float blobAimTimeScale = 1f;
-    public float blobBounceVelocity = 14.5f;
-    public float blobInteractRadius = 0.75f;
-    public float blobPostThrowGraceTime = 0.12f;
-
     [Header("Äußere Ecken (270° Wrapping)")]
-    [Range(0.3f, 1.2f)] public float outerCornerSpeedMultiplier = 0.78f;
+    [Range(0.3f, 1.2f)] public float outerCornerSpeedMultiplier = 0.82f;
     [Range(0.25f, 1.0f)] public float outerCornerArcLength = 0.44f;
     [Range(0.55f, 1.0f)] public float outerCornerCurvePower = 0.82f;
     public bool allowStoppingOnOuterCorners = true;
 
     [Header("Innere Ecken (90° Übergang)")]
-    [Range(0.3f, 1.0f)] public float innerCornerSpeedMultiplier = 0.82f;
-    public float innerCornerSlowdownDuration = 0.06f;
+    [Range(0.3f, 1.0f)] public float innerCornerSpeedMultiplier = 0.85f;
+    public float innerCornerSlowdownDuration = 0.05f;
     public float innerCornerBlendDistance = 0.40f;
 
     [Header("Sensors & Collision")]
     public LayerMask groundLayer;
+    [Tooltip("Flächen auf diesem Layer sind glatt/rutschig (Slime klebt hier nicht, kann aber in Kugel-Form abprallen)")]
+    public LayerMask nonStickyLayer;
     public float skinWidth = 0.015f;
-    public float alignRotationSpeed = 680f;
+    public float alignRotationSpeed = 580f;
 
     [Header("Ceiling Detach")]
     public float ceilingDetachHoldDuration = 0.25f;

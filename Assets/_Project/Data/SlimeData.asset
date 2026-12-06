@@ -22,6 +22,12 @@ MonoBehaviour:
   groundDeceleration: 60
   airAcceleration: 35
   airDeceleration: 5
+  sprintMode: 0
+  sprintSpeed: 10
+  sprintAcceleration: 50
+  sprintBurstSpeedMultiplier: 1.35
+  sprintBurstDuration: 0.16
+  sprintBurstCooldown: 0.45
   jumpVelocity: 14
   jumpCutMultiplier: 0.85
   lowJumpGravityMultiplier: 1.75
@@ -32,6 +38,20 @@ MonoBehaviour:
   floatFallSpeed: 0.6
   floatBrakeAcceleration: 85
   balloonScaleMultiplier: 1.35
+  blobAimMode: 0
+  blobThrowSpeed: 24
+  blobMaxRange: 7.5
+  blobRecallSpeed: 32
+  blobRadius: 0.28
+  blobReturnOnMaxRange: 1
+  blobStickLayer:
+    serializedVersion: 2
+    m_Bits: 0
+  blobAimHoldThreshold: 0.14
+  blobAimTimeScale: 1
+  blobBounceVelocity: 14.5
+  blobInteractRadius: 0.75
+  blobPostThrowGraceTime: 0.12
   outerCornerSpeedMultiplier: 0.78
   outerCornerArcLength: 0.44
   outerCornerCurvePower: 0.82

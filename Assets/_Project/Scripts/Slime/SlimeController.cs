@@ -7,7 +7,6 @@ public class SlimeController : MonoBehaviour
 {
     [SerializeField] private SlimeData data;
     [SerializeField] private Transform visualTransform;
-    [SerializeField] private SlimeBlob blobPrefab;
 
     [Header("Buffers & Settings")]
     [SerializeField] private float jumpBufferDuration = 0.12f;
@@ -18,12 +17,11 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
-    public SlimeBlobThrower BlobThrower { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
-    public SlimeBlobClingState BlobClingState { get; private set; }
+    public SlimeDashState DashState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
     public bool IsInvincible => invincibilityTimer > 0f;
@@ -39,20 +37,19 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
-        BlobThrower = GetComponent<SlimeBlobThrower>() ?? gameObject.AddComponent<SlimeBlobThrower>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
-        BlobThrower.Initialize(this, data, blobPrefab);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
-        BlobClingState = new SlimeBlobClingState(this, StateMachine, data);
+        DashState = new SlimeDashState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
+        Motor.OnElasticBounce += HandleElasticBounce;
     }
 
     private void Start()
@@ -65,7 +62,11 @@ public class SlimeController : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (Motor != null) Motor.OnLandedOnSurface -= HandleLandedOnSurface;
+        if (Motor != null)
+        {
+            Motor.OnLandedOnSurface -= HandleLandedOnSurface;
+            Motor.OnElasticBounce -= HandleElasticBounce;
+        }
     }
 
     private void OnDisable()
@@ -87,7 +88,6 @@ public class SlimeController : MonoBehaviour
         if (invincibilityTimer > 0f)
             invincibilityTimer -= Time.deltaTime;
 
-        BlobThrower.Tick(Time.unscaledDeltaTime);
         StateMachine.Update();
         Visuals.UpdateVisuals(invincibilityTimer);
     }
@@ -95,18 +95,8 @@ public class SlimeController : MonoBehaviour
     private void FixedUpdate()
     {
         StateMachine.FixedUpdate();
-
-        if (StateMachine.CurrentState == BlobClingState)
-            return;
-
         bool isGroundedMode = StateMachine.CurrentState == GroundedState;
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
-    }
-
-    public void EnterBlobCling(SlimeBlob blob)
-    {
-        BlobClingState.SetTargetBlob(blob);
-        StateMachine.ChangeState(BlobClingState);
     }
 
     private void HandleLandedOnSurface(Vector2 landedNormal)
@@ -114,6 +104,47 @@ public class SlimeController : MonoBehaviour
         float squash = (data != null) ? data.landSquashAmount : 0.18f;
         Visuals.ApplySquashAndStretch(1f + squash, 1f - squash);
         StateMachine.ChangeState(GroundedState);
+    }
+
+    private void HandleElasticBounce(Vector2 surfaceNormal, Vector2 impactVelocity, bool wasDashing)
+    {
+        Abilities.NotifyElasticBounce();
+
+        Vector2 bounceVel;
+
+        if (surfaceNormal.y > 0.5f)
+        {
+            // Boden-Bounce (Super-Sprung bei Dash, sonst elastischer Rückprall)
+            float bounceY = wasDashing
+                ? (data != null ? data.downDashSuperJumpVelocity : 17.5f)
+                : Mathf.Max(data.jumpVelocity * 0.9f, Mathf.Abs(impactVelocity.y) * data.floorBounceRestitution);
+
+            float bounceX = Mathf.Abs(impactVelocity.x) > 0.1f
+                ? impactVelocity.x
+                : Input.MoveInput.x * data.moveSpeed;
+
+            bounceVel = new Vector2(bounceX, bounceY);
+            Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+        }
+        else if (Mathf.Abs(surfaceNormal.x) > 0.5f)
+        {
+            // Wand-Ricochet
+            float horizSpeed = (data != null && data.wallBounceHorizontalSpeed > 1f) ? data.wallBounceHorizontalSpeed : 11.5f;
+            float vertSpeed = (data != null && data.wallBounceVerticalSpeed > 1f) ? data.wallBounceVerticalSpeed : 13.5f;
+
+            bounceVel = new Vector2(surfaceNormal.x * horizSpeed, vertSpeed);
+            Visuals.ApplySquashAndStretch(0.72f, 1.32f);
+        }
+        else
+        {
+            // Decken-Bounce
+            float ceilSpeed = (data != null && data.ceilingBounceSpeed > 1f) ? data.ceilingBounceSpeed : 10f;
+            bounceVel = new Vector2(impactVelocity.x, -ceilSpeed);
+            Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+        }
+
+        Motor.Velocity = bounceVel;
+        StateMachine.ChangeState(AirborneState);
     }
 
     public void ConsumeJumpBuffer()

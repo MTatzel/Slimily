@@ -9,26 +9,25 @@ public class SlimeInput : MonoBehaviour
     public bool JumpPressedThisFrame { get; private set; }
     public bool JumpHeld { get; private set; }
 
-    public bool SprintPressedThisFrame { get; private set; }
-    public bool SprintHeld { get; private set; }
+    // Vereinte Taste: Drücken = Dash, Halten = Kugel-/Flummi-Modus
+    public bool BallModePressedThisFrame { get; private set; }
+    public bool BallModeHeld { get; private set; }
+    public bool DashPressedThisFrame { get; private set; }
 
+    // Basis-Angriff (vorbereitet)
     public bool AttackPressedThisFrame { get; private set; }
-
-    public bool BlobPressedThisFrame { get; private set; }
-    public bool BlobHeld { get; private set; }
-    public bool BlobReleasedThisFrame { get; private set; }
 
     private float stickDeadzone = 0.2f;
     private float jumpBufferDuration = 0.12f;
-    private float blobBufferDuration = 0.12f;
+    private float dashBufferDuration = 0.12f;
     private float attackBufferDuration = 0.12f;
 
     private float jumpBufferTimer;
-    private float blobBufferTimer;
+    private float dashBufferTimer;
     private float attackBufferTimer;
 
     public bool HasBufferedJump => jumpBufferTimer > 0f;
-    public bool HasBufferedBlob => blobBufferTimer > 0f;
+    public bool HasBufferedDash => dashBufferTimer > 0f;
     public bool HasBufferedAttack => attackBufferTimer > 0f;
 
     public void Initialize(float deadzone, float jumpBuffer)
@@ -38,7 +37,7 @@ public class SlimeInput : MonoBehaviour
     }
 
     public void ConsumeJumpBuffer() => jumpBufferTimer = 0f;
-    public void ConsumeBlobBuffer() => blobBufferTimer = 0f;
+    public void ConsumeDashBuffer() => dashBufferTimer = 0f;
     public void ConsumeAttackBuffer() => attackBufferTimer = 0f;
 
     public void ClearAllInputs()
@@ -47,14 +46,12 @@ public class SlimeInput : MonoBehaviour
         RawAimInput = Vector2.zero;
         JumpPressedThisFrame = false;
         JumpHeld = false;
-        SprintPressedThisFrame = false;
-        SprintHeld = false;
+        BallModePressedThisFrame = false;
+        BallModeHeld = false;
+        DashPressedThisFrame = false;
         AttackPressedThisFrame = false;
-        BlobPressedThisFrame = false;
-        BlobHeld = false;
-        BlobReleasedThisFrame = false;
         jumpBufferTimer = 0f;
-        blobBufferTimer = 0f;
+        dashBufferTimer = 0f;
         attackBufferTimer = 0f;
     }
 
@@ -70,12 +67,9 @@ public class SlimeInput : MonoBehaviour
         Vector2 rawAim = Vector2.zero;
         bool jumpPressed = false;
         bool jumpIsHeld = false;
-        bool sprintPressed = false;
-        bool sprintIsHeld = false;
+        bool dashBallPressed = false;
+        bool dashBallHeld = false;
         bool attackPressed = false;
-        bool blobPressed = false;
-        bool blobIsHeld = false;
-        bool blobReleased = false;
 
         // --- 1. TASTATUR & MAUS ---
         var keyboard = Keyboard.current;
@@ -93,17 +87,12 @@ public class SlimeInput : MonoBehaviour
             if (keyboard.spaceKey.wasPressedThisFrame) jumpPressed = true;
             if (keyboard.spaceKey.isPressed) jumpIsHeld = true;
 
-            // Sprinten
-            if (keyboard.leftShiftKey.wasPressedThisFrame) sprintPressed = true;
-            if (keyboard.leftShiftKey.isPressed) sprintIsHeld = true;
+            // Dash + Flummi-Modus (Left Shift)
+            if (keyboard.leftShiftKey.wasPressedThisFrame) dashBallPressed = true;
+            if (keyboard.leftShiftKey.isPressed) dashBallHeld = true;
 
-            // Basis-Angriff (Tastatur-Only)
+            // Basis-Angriff
             if (keyboard.jKey.wasPressedThisFrame) attackPressed = true;
-
-            // Blob & Absorbieren
-            if (keyboard.eKey.wasPressedThisFrame || keyboard.kKey.wasPressedThisFrame) blobPressed = true;
-            if (keyboard.eKey.isPressed || keyboard.kKey.isPressed) blobIsHeld = true;
-            if (keyboard.eKey.wasReleasedThisFrame || keyboard.kKey.wasReleasedThisFrame) blobReleased = true;
         }
 
         var mouse = Mouse.current;
@@ -111,9 +100,9 @@ public class SlimeInput : MonoBehaviour
         {
             if (mouse.leftButton.wasPressedThisFrame) attackPressed = true;
 
-            if (mouse.rightButton.wasPressedThisFrame) blobPressed = true;
-            if (mouse.rightButton.isPressed) blobIsHeld = true;
-            if (mouse.rightButton.wasReleasedThisFrame) blobReleased = true;
+            // Dash + Flummi-Modus (Rechtsklick)
+            if (mouse.rightButton.wasPressedThisFrame) dashBallPressed = true;
+            if (mouse.rightButton.isPressed) dashBallHeld = true;
         }
 
         // --- 2. GAMEPAD ---
@@ -156,14 +145,9 @@ public class SlimeInput : MonoBehaviour
             // Basis-Angriff auf Viereck / X
             if (gamepad.buttonWest.wasPressedThisFrame) attackPressed = true;
 
-            // Sprinten auf R2 / RT
-            if (gamepad.rightTrigger.wasPressedThisFrame) sprintPressed = true;
-            if (gamepad.rightTrigger.isPressed) sprintIsHeld = true;
-
-            // Blob & Absorbieren auf R1 / RB
-            if (gamepad.rightShoulder.wasPressedThisFrame) blobPressed = true;
-            if (gamepad.rightShoulder.isPressed) blobIsHeld = true;
-            if (gamepad.rightShoulder.wasReleasedThisFrame) blobReleased = true;
+            // Dash + Flummi-Modus vereint auf R2 / RT (Kreis / B ist jetzt frei)
+            if (gamepad.rightTrigger.wasPressedThisFrame) dashBallPressed = true;
+            if (gamepad.rightTrigger.isPressed) dashBallHeld = true;
         }
 
         input.x = Mathf.Clamp(input.x, -1f, 1f);
@@ -172,8 +156,8 @@ public class SlimeInput : MonoBehaviour
         if (jumpPressed) jumpBufferTimer = jumpBufferDuration;
         else if (jumpBufferTimer > 0f) jumpBufferTimer -= Time.unscaledDeltaTime;
 
-        if (blobPressed) blobBufferTimer = blobBufferDuration;
-        else if (blobBufferTimer > 0f) blobBufferTimer -= Time.unscaledDeltaTime;
+        if (dashBallPressed) dashBufferTimer = dashBufferDuration;
+        else if (dashBufferTimer > 0f) dashBufferTimer -= Time.unscaledDeltaTime;
 
         if (attackPressed) attackBufferTimer = attackBufferDuration;
         else if (attackBufferTimer > 0f) attackBufferTimer -= Time.unscaledDeltaTime;
@@ -182,11 +166,9 @@ public class SlimeInput : MonoBehaviour
         RawAimInput = rawAim;
         JumpPressedThisFrame = jumpPressed;
         JumpHeld = jumpIsHeld;
-        SprintPressedThisFrame = sprintPressed;
-        SprintHeld = sprintIsHeld;
+        BallModePressedThisFrame = dashBallPressed;
+        BallModeHeld = dashBallHeld;
+        DashPressedThisFrame = dashBallPressed;
         AttackPressedThisFrame = attackPressed;
-        BlobPressedThisFrame = blobPressed;
-        BlobHeld = blobIsHeld;
-        BlobReleasedThisFrame = blobReleased;
     }
 }

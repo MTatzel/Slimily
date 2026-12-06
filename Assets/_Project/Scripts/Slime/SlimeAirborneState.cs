@@ -20,10 +20,18 @@ public class SlimeAirborneState : SlimeState
 
     public override void FrameUpdate()
     {
-        // Sprint-Status in der Luft mitführen (für sauber übernommenes Momentum)
-        Abilities.IsSprinting = Abilities.canSprint && Input.SprintHeld;
+        // Kugel-Form in der Luft mit Cooldown aktualisieren
+        Abilities.UpdateBallMode(Input.BallModeHeld);
 
-        // 1. Coyote-Time-Sprung
+        // 1. 8-Richtungen-Dash in der Luft
+        if (Input.HasBufferedDash && Abilities.CanUseDash())
+        {
+            Input.ConsumeDashBuffer();
+            stateMachine.ChangeState(controller.DashState);
+            return;
+        }
+
+        // 2. Coyote-Time-Sprung
         if (Input.HasBufferedJump && controller.HasCoyoteTime)
         {
             controller.ConsumeJumpBuffer();
@@ -31,17 +39,17 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 2. Doppelsprung
+        // 3. Doppelsprung (im Flummi-Modus gesperrt)
         if (Input.HasBufferedJump && Abilities.CanUseDoubleJump())
         {
             controller.ConsumeJumpBuffer();
             Abilities.ConsumeDoubleJump();
-            float dblJumpVel = (data != null && data.doubleJumpVelocity > 1f) ? data.doubleJumpVelocity : 12.8f;
+            float dblJumpVel = (data != null && data.doubleJumpVelocity > 1f) ? data.doubleJumpVelocity : 12.5f;
             ExecuteAirJump(dblJumpVel);
             return;
         }
 
-        // 3. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
+        // 4. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
         if (!jumpCutApplied && !Input.JumpHeld && Motor.Velocity.y > data.jumpVelocity * 0.5f)
         {
             float cutMultiplier = (data != null && data.jumpCutMultiplier > 0.5f) ? data.jumpCutMultiplier : 0.85f;
@@ -57,8 +65,7 @@ public class SlimeAirborneState : SlimeState
         float stretch = (data != null) ? data.jumpStretchAmount : 0.16f;
         Visuals.ApplySquashAndStretch(1f - stretch * 0.8f, 1f + stretch * 1.1f);
 
-        float maxSpeed = Abilities.GetCurrentMoveSpeed();
-        float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * maxSpeed : Motor.Velocity.x;
+        float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
         Abilities.IsBalloonFloating = false;
@@ -99,13 +106,19 @@ public class SlimeAirborneState : SlimeState
             Motor.Velocity = vel;
         }
 
-        float airBoost = (isNearApex || Abilities.IsBalloonFloating) && data != null && data.apexAirAccelerationMultiplier > 0.5f
+        // Im Flummi-Modus stark reduzierte Luftkontrolle, damit Abprall-Winkel zählen
+        float baseAirAccel = Abilities.IsBallMode && data != null && data.ballAirAcceleration >= 0f
+            ? data.ballAirAcceleration
+            : data.airAcceleration;
+
+        float baseAirDecel = Abilities.IsBallMode && data != null && data.ballAirDeceleration >= 0f
+            ? data.ballAirDeceleration
+            : ((data != null && data.airDeceleration >= 0f) ? data.airDeceleration : 5f);
+
+        float airBoost = (!Abilities.IsBallMode && (isNearApex || Abilities.IsBalloonFloating) && data != null && data.apexAirAccelerationMultiplier > 0.5f)
             ? data.apexAirAccelerationMultiplier
             : 1f;
 
-        float accel = data.airAcceleration * airBoost;
-        float decel = (data != null && data.airDeceleration >= 0f) ? data.airDeceleration : 5f;
-        float maxSpeed = Abilities.GetCurrentMoveSpeed();
-        ApplyHorizontalMovement(accel, decel, maxSpeed);
+        ApplyHorizontalMovement(baseAirAccel * airBoost, baseAirDecel, data.moveSpeed);
     }
 }

@@ -3,23 +3,24 @@ using UnityEngine;
 public class SlimeAbilities : MonoBehaviour
 {
     [Header("Metroidvania-Freischaltungen")]
-    public bool canSprint = true;
-    public bool canThrowBlob = true;
+    public bool canBallMode = true;
+    public bool canDash = true;
     public bool canBalloonFloat = true;
-    public bool canWallClimb = false;
+    public bool canWallClimb = true;
+    public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
-    public bool canCeilingClimb = false;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
+    public int RemainingAirDashes { get; private set; }
+    public int RemainingBounceChains { get; private set; }
     public float RemainingFloatTime { get; private set; }
-    public bool IsBalloonFloating { get; set; }
-    public bool HasUsedBlobReset { get; private set; }
+    public float DashCooldownTimer { get; private set; }
+    public float BallModeSwitchCooldownTimer { get; private set; }
 
-    public bool IsSprinting { get; set; }
-    public float SprintBurstTimer { get; private set; }
-    public float SprintBurstCooldownTimer { get; private set; }
-    public bool IsInSprintBurst => SprintBurstTimer > 0f;
+    public bool IsBallMode { get; private set; }
+    public bool IsDashing { get; set; }
+    public bool IsBalloonFloating { get; set; }
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -33,11 +34,40 @@ public class SlimeAbilities : MonoBehaviour
 
     public void TickTimers(float deltaTime)
     {
-        if (SprintBurstTimer > 0f)
-            SprintBurstTimer = Mathf.Max(0f, SprintBurstTimer - deltaTime);
+        if (DashCooldownTimer > 0f)
+            DashCooldownTimer = Mathf.Max(0f, DashCooldownTimer - deltaTime);
 
-        if (SprintBurstCooldownTimer > 0f)
-            SprintBurstCooldownTimer = Mathf.Max(0f, SprintBurstCooldownTimer - deltaTime);
+        if (BallModeSwitchCooldownTimer > 0f)
+            BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
+    }
+
+    /// <summary>
+    /// Wechselt mit kurzem Cooldown zwischen Normal- und Kugel-Form.
+    /// </summary>
+    public void UpdateBallMode(bool wantsBallMode)
+    {
+        bool targetState = canBallMode && wantsBallMode;
+
+        if (targetState == IsBallMode) return;
+        if (BallModeSwitchCooldownTimer > 0f) return;
+
+        IsBallMode = targetState;
+        BallModeSwitchCooldownTimer = (data != null && data.ballModeSwitchCooldown >= 0f)
+            ? data.ballModeSwitchCooldown
+            : 0.18f;
+
+        if (IsBallMode)
+            IsBalloonFloating = false;
+    }
+
+    /// <summary>
+    /// Während eines Dashes direktes Reagieren auf R2 (gedrückt = Flummi, losgelassen = Weich).
+    /// </summary>
+    public void SyncBallModeDuringDash(bool wantsBallMode)
+    {
+        IsBallMode = canBallMode && wantsBallMode;
+        if (IsBallMode)
+            IsBalloonFloating = false;
     }
 
     public void UpdateFacingDirection(Vector2 moveInput, Vector2 currentTangent, float currentTraverseSign)
@@ -55,78 +85,67 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     /// <summary>
-    /// Prüft anhand der Flächen-Normale, ob der Slime sich an dieser Fläche festkleben darf.
+    /// Modell A: In der Kugel-Form klebt der Slime nie an Wänden oder Decken – er rollt nur auf normalem Boden.
     /// </summary>
     public bool CanAttachToSurface(Vector2 surfaceNormal)
     {
-        if (surfaceNormal.y > 0.5f) return true;                     // Boden: immer erlaubt
-        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;  // Wand: erst nach Upgrade
-        if (surfaceNormal.y < -0.5f) return canCeilingClimb;         // Decke: erst nach Upgrade
+        if (IsBallMode)
+            return surfaceNormal.y > 0.5f;
+
+        if (surfaceNormal.y > 0.5f) return true;                     // Boden
+        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;  // Wand
+        if (surfaceNormal.y < -0.5f) return canCeilingClimb;         // Decke
         return true;
     }
 
     public void ResetAllCharges()
     {
-        RefreshAirChargesFromBlob();
-        HasUsedBlobReset = false;
-    }
-
-    public void RefreshAirChargesFromBlob()
-    {
         int maxJumps = (data != null) ? Mathf.Max(1, data.maxAirJumps) : 1;
+        int maxDashes = (data != null) ? Mathf.Max(1, data.maxAirDashes) : 1;
+        int maxChains = (data != null) ? Mathf.Max(0, data.maxElasticBounceChains) : 2;
         float maxFloat = (data != null && data.maxFloatDuration > 0f) ? data.maxFloatDuration : 1.25f;
 
         RemainingAirJumps = maxJumps;
+        RemainingAirDashes = maxDashes;
+        RemainingBounceChains = maxChains;
         RemainingFloatTime = maxFloat;
         IsBalloonFloating = false;
     }
 
-    // --- Sprint ---
-    public bool CanTriggerSprintBurst()
-    {
-        return canSprint
-            && data != null
-            && data.sprintMode == SprintMode.BurstThenHold
-            && SprintBurstCooldownTimer <= 0f;
-    }
-
-    public void TriggerSprintBurst()
-    {
-        if (data == null) return;
-        SprintBurstTimer = Mathf.Max(0.05f, data.sprintBurstDuration);
-        SprintBurstCooldownTimer = Mathf.Max(SprintBurstTimer, data.sprintBurstCooldown);
-    }
-
-    public void CancelSprintBurst()
-    {
-        SprintBurstTimer = 0f;
-    }
-
+    // --- Kugel-Form / Rollen ---
     public float GetCurrentMoveSpeed()
     {
-        if (data == null) return 8f;
-
-        float baseSprint = data.sprintSpeed > data.moveSpeed ? data.sprintSpeed : data.moveSpeed * 1.4f;
-
-        if (IsInSprintBurst)
-            return baseSprint * Mathf.Max(1f, data.sprintBurstSpeedMultiplier);
-
-        if (IsSprinting)
-            return baseSprint;
-
+        if (data == null) return 7.5f;
+        if (IsBallMode && canBallMode)
+            return data.rollSpeed > data.moveSpeed ? data.rollSpeed : data.moveSpeed * 1.35f;
         return data.moveSpeed;
     }
 
-    // --- Anti-Sequence-Break: 1x Klebe-Sprung-Reset pro Bodenkontakt ---
-    public bool CanUseBlobReset() => !HasUsedBlobReset;
-    public void ConsumeBlobReset() => HasUsedBlobReset = true;
+    // --- Dash ---
+    public bool CanUseDash() => canDash && RemainingAirDashes > 0 && DashCooldownTimer <= 0f;
 
-    // --- Doppelsprung ---
-    public bool CanUseDoubleJump() => canDoubleJump && RemainingAirJumps > 0;
+    public void ConsumeDash()
+    {
+        RemainingAirDashes = Mathf.Max(0, RemainingAirDashes - 1);
+        DashCooldownTimer = (data != null && data.dashCooldown >= 0f) ? data.dashCooldown : 0.14f;
+    }
+
+    public void NotifyElasticBounce()
+    {
+        if (data != null && data.resetDashOnElasticBounce && RemainingBounceChains > 0)
+        {
+            RemainingBounceChains--;
+            RemainingAirDashes = Mathf.Max(RemainingAirDashes, 1);
+            DashCooldownTimer = 0.05f;
+        }
+    }
+
+    // --- Doppelsprung (im Flummi-Modus gesperrt) ---
+    public bool CanUseDoubleJump() => canDoubleJump && !IsBallMode && RemainingAirJumps > 0;
     public void ConsumeDoubleJump() => RemainingAirJumps = Mathf.Max(0, RemainingAirJumps - 1);
 
-    // --- Ballon-Schweben ---
-    public bool CanUseBalloonFloat() => canBalloonFloat && RemainingFloatTime > 0f;
+    // --- Ballon-Schweben (im Flummi-Modus gesperrt) ---
+    public bool CanUseBalloonFloat() => canBalloonFloat && !IsBallMode && RemainingFloatTime > 0f;
 
     public void ConsumeFloatTime(float deltaTime)
     {

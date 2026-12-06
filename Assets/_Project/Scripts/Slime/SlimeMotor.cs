@@ -34,6 +34,7 @@ public class SlimeMotor : MonoBehaviour
 
     public BoxCollider2D BoxCollider => boxCollider;
     public event Action<Vector2> OnLandedOnSurface;
+    public event Action<Vector2, Vector2, bool> OnElasticBounce; // (surfaceNormal, impactVelocity, wasDashing)
 
     public Vector2 EffectiveSurfaceNormal
     {
@@ -64,10 +65,19 @@ public class SlimeMotor : MonoBehaviour
         get
         {
             if (IsOnOuterCorner)
-                return (data != null && data.outerCornerSpeedMultiplier > 0.1f) ? data.outerCornerSpeedMultiplier : 0.78f;
+                return (data != null && data.outerCornerSpeedMultiplier > 0.1f) ? data.outerCornerSpeedMultiplier : 0.82f;
             if (innerCornerSlowdownTimer > 0f)
-                return (data != null && data.innerCornerSpeedMultiplier > 0.1f) ? data.innerCornerSpeedMultiplier : 0.82f;
+                return (data != null && data.innerCornerSpeedMultiplier > 0.1f) ? data.innerCornerSpeedMultiplier : 0.85f;
             return 1f;
+        }
+    }
+
+    private LayerMask CombinedSolidMask
+    {
+        get
+        {
+            if (data == null) return Physics2D.AllLayers;
+            return data.groundLayer | data.nonStickyLayer;
         }
     }
 
@@ -81,7 +91,7 @@ public class SlimeMotor : MonoBehaviour
 
         contactFilter = new ContactFilter2D
         {
-            layerMask = data != null ? data.groundLayer : Physics2D.AllLayers,
+            layerMask = CombinedSolidMask,
             useLayerMask = true,
             useTriggers = false
         };
@@ -136,11 +146,20 @@ public class SlimeMotor : MonoBehaviour
         rb.position += pushDir * (data.skinWidth * 4f + 0.045f);
     }
 
-    public bool CanAttachTo(Vector2 candidateNormal)
+    public bool IsNonStickyCollider(Collider2D col)
+    {
+        if (col == null || data == null || data.nonStickyLayer.value == 0) return false;
+        return ((1 << col.gameObject.layer) & data.nonStickyLayer.value) != 0;
+    }
+
+    public bool CanAttachTo(Vector2 candidateNormal, Collider2D hitCollider = null)
     {
         Vector2 snappedCandidate = SnapToCardinal(candidateNormal);
 
-        // Metroidvania-Freischaltung prüfen (Boden / Wand / Decke)
+        // Nicht-klebbare Flächen erlauben nur normales Stehen am Boden, kein Wand-/Deckenkleben
+        if (IsNonStickyCollider(hitCollider) && snappedCandidate.y <= 0.5f)
+            return false;
+
         if (abilities != null && !abilities.CanAttachToSurface(snappedCandidate))
             return false;
 
@@ -260,10 +279,10 @@ public class SlimeMotor : MonoBehaviour
             float innerPreviewDist = (data != null && data.innerCornerBlendDistance > 0.05f) ? data.innerCornerBlendDistance : 0.40f;
             float lookAheadDist = Mathf.Max(remainingMove, innerPreviewDist) + extentTangent + data.skinWidth * 2f;
 
-            if (FindFrontalWallHit(currentCenter, currentNormal, moveDir, extentNormal, extentTangent, lookAheadDist, out float hitDist, out Vector2 hitWallNormal))
+            if (FindFrontalWallHit(currentCenter, currentNormal, moveDir, extentNormal, extentTangent, lookAheadDist, out float hitDist, out Vector2 hitWallNormal, out Collider2D hitWallCollider))
             {
                 float actualDistToWall = Mathf.Max(0f, hitDist - data.skinWidth);
-                bool canClimbWall = CanAttachTo(hitWallNormal);
+                bool canClimbWall = CanAttachTo(hitWallNormal, hitWallCollider);
 
                 if (canClimbWall && actualDistToWall <= innerPreviewDist && Mathf.Abs(Vector2.Dot(currentNormal, hitWallNormal)) < 0.35f)
                 {
@@ -284,7 +303,7 @@ public class SlimeMotor : MonoBehaviour
                         HitWall = true;
                         IsInInnerCornerPocket = true;
                         InnerCornerAdjacentNormal = currentNormal;
-                        innerCornerSlowdownTimer = (data != null && data.innerCornerSlowdownDuration > 0f) ? data.innerCornerSlowdownDuration : 0.06f;
+                        innerCornerSlowdownTimer = (data != null && data.innerCornerSlowdownDuration > 0f) ? data.innerCornerSlowdownDuration : 0.05f;
 
                         remainingMove = Mathf.Max(0f, remainingMove - actualDistToWall);
                         continue;
@@ -304,15 +323,15 @@ public class SlimeMotor : MonoBehaviour
             Vector2 tentativeCenter = tentativePos + boxCollider.offset;
             float floorCheckDist = extentNormal + Mathf.Max(0.25f, data.skinWidth * 8f);
 
-            RaycastHit2D centerFloorCheck = Physics2D.Raycast(tentativeCenter, -currentNormal, floorCheckDist, data.groundLayer);
+            RaycastHit2D centerFloorCheck = Physics2D.Raycast(tentativeCenter, -currentNormal, floorCheckDist, CombinedSolidMask);
 
             if (centerFloorCheck.collider != null && centerFloorCheck.distance > 0.0005f && Vector2.Dot(SnapToCardinal(centerFloorCheck.normal), currentNormal) > 0.6f)
             {
                 position = tentativePos;
                 remainingMove = 0f;
             }
-            else if (TryFindAdjacentOuterCornerWall(currentCenter, tentativeCenter, currentNormal, moveDir, extentNormal, extentTangent, stepDist, floorCheckDist, out Vector2 cornerPoint, out Vector2 newNormal)
-                     && CanAttachTo(newNormal))
+            else if (TryFindAdjacentOuterCornerWall(currentCenter, tentativeCenter, currentNormal, moveDir, extentNormal, extentTangent, stepDist, floorCheckDist, out Vector2 cornerPoint, out Vector2 newNormal, out Collider2D wallCol)
+                     && CanAttachTo(newNormal, wallCol))
             {
                 float distToCornerVertex = Mathf.Max(0f, Vector2.Dot(cornerPoint - currentCenter, moveDir));
                 float pastVertexDist = Mathf.Max(0.002f, stepDist - distToCornerVertex);
@@ -375,8 +394,8 @@ public class SlimeMotor : MonoBehaviour
             float snapDist = Mathf.Max(0.20f, data.skinWidth * 8f);
 
             if ((data == null || data.allowStoppingOnOuterCorners) &&
-                TryDetectOuterCornerUnderneath(snapOrigin, finalNormal, out Vector2 detectedVertex, out Vector2 detectedWallNormal, out float detectedProgress) &&
-                CanAttachTo(detectedWallNormal))
+                TryDetectOuterCornerUnderneath(snapOrigin, finalNormal, out Vector2 detectedVertex, out Vector2 detectedWallNormal, out float detectedProgress, out Collider2D detectedWallCol) &&
+                CanAttachTo(detectedWallNormal, detectedWallCol))
             {
                 IsOnOuterCorner = true;
                 OuterCornerVertex = detectedVertex;
@@ -403,20 +422,34 @@ public class SlimeMotor : MonoBehaviour
 
                 if (bestIndex >= 0)
                 {
-                    float actualSnapDist = Mathf.Max(0f, hitBuffer[bestIndex].distance - data.skinWidth);
-                    position += snapDir * actualSnapDist;
-                    IsGrounded = true;
-                    CurrentSurfaceNormal = finalNormal;
+                    if (finalNormal.y <= 0.5f && IsNonStickyCollider(hitBuffer[bestIndex].collider))
+                    {
+                        IsGrounded = false;
+                    }
+                    else
+                    {
+                        float actualSnapDist = Mathf.Max(0f, hitBuffer[bestIndex].distance - data.skinWidth);
+                        position += snapDir * actualSnapDist;
+                        IsGrounded = true;
+                        CurrentSurfaceNormal = finalNormal;
+                    }
                 }
                 else
                 {
-                    RaycastHit2D centerGroundHit = Physics2D.Raycast(snapOrigin, snapDir, GetColliderExtent(snapDir) + snapDist, data.groundLayer);
+                    RaycastHit2D centerGroundHit = Physics2D.Raycast(snapOrigin, snapDir, GetColliderExtent(snapDir) + snapDist, CombinedSolidMask);
                     if (centerGroundHit.collider != null && centerGroundHit.distance > 0.0005f && Vector2.Dot(SnapToCardinal(centerGroundHit.normal), finalNormal) > 0.7f)
                     {
-                        float dist = Mathf.Max(0f, centerGroundHit.distance - GetColliderExtent(snapDir) - data.skinWidth);
-                        position += snapDir * dist;
-                        IsGrounded = true;
-                        CurrentSurfaceNormal = finalNormal;
+                        if (finalNormal.y <= 0.5f && IsNonStickyCollider(centerGroundHit.collider))
+                        {
+                            IsGrounded = false;
+                        }
+                        else
+                        {
+                            float dist = Mathf.Max(0f, centerGroundHit.distance - GetColliderExtent(snapDir) - data.skinWidth);
+                            position += snapDir * dist;
+                            IsGrounded = true;
+                            CurrentSurfaceNormal = finalNormal;
+                        }
                     }
                     else if (groundHits > 0)
                     {
@@ -441,6 +474,11 @@ public class SlimeMotor : MonoBehaviour
 
     private void MoveAirborne(ref Vector2 position, Vector2 deltaMovement, Vector2 boxSize)
     {
+        Vector2 impactVelocity = Velocity;
+        bool isBall = abilities != null && abilities.IsBallMode;
+        bool isDashing = abilities != null && abilities.IsDashing;
+
+        // 1. Vertikale Kollision (Boden / Decke)
         if (Mathf.Abs(deltaMovement.y) > 0.0001f)
         {
             float yDist = Mathf.Abs(deltaMovement.y) + data.skinWidth;
@@ -456,7 +494,17 @@ public class SlimeMotor : MonoBehaviour
                 position.y += yDir * actualDist;
 
                 Vector2 snappedNormal = SnapToCardinal(hitBuffer[validHitIndex].normal);
-                if (CanAttachTo(snappedNormal))
+                Collider2D hitCol = hitBuffer[validHitIndex].collider;
+
+                if (ShouldElasticBounce(snappedNormal, impactVelocity, isBall, isDashing))
+                {
+                    position += snappedNormal * (data.skinWidth * 2f + 0.02f);
+                    StartBounceDetachCooldown(snappedNormal);
+                    OnElasticBounce?.Invoke(snappedNormal, impactVelocity, isDashing);
+                    return;
+                }
+
+                if (CanAttachTo(snappedNormal, hitCol) && (!isBall || snappedNormal.y > 0.5f))
                     AttachToSurfaceFromAir(ref position, snappedNormal);
                 else
                     Velocity = new Vector2(Velocity.x, 0f);
@@ -467,6 +515,7 @@ public class SlimeMotor : MonoBehaviour
             }
         }
 
+        // 2. Horizontale Kollision (Wände)
         if (!IsGrounded && Mathf.Abs(deltaMovement.x) > 0.0001f)
         {
             float xDist = Mathf.Abs(deltaMovement.x) + data.skinWidth;
@@ -482,8 +531,19 @@ public class SlimeMotor : MonoBehaviour
                 position.x += xDir * actualDist;
 
                 Vector2 snappedNormal = SnapToCardinal(hitBuffer[validHitIndex].normal);
+                Collider2D hitCol = hitBuffer[validHitIndex].collider;
                 HitWall = true;
-                if (CanAttachTo(snappedNormal))
+
+                if (ShouldElasticBounce(snappedNormal, impactVelocity, isBall, isDashing))
+                {
+                    position += snappedNormal * (data.skinWidth * 2f + 0.02f);
+                    StartBounceDetachCooldown(snappedNormal);
+                    OnElasticBounce?.Invoke(snappedNormal, impactVelocity, isDashing);
+                    return;
+                }
+
+                // In Kugel-Form klebt der Slime nicht an Wänden, sondern rutscht ab
+                if (!isBall && CanAttachTo(snappedNormal, hitCol))
                     AttachToSurfaceFromAir(ref position, snappedNormal);
                 else
                     Velocity = new Vector2(0f, Velocity.y);
@@ -493,6 +553,36 @@ public class SlimeMotor : MonoBehaviour
                 position.x += deltaMovement.x;
             }
         }
+    }
+
+    private bool ShouldElasticBounce(Vector2 surfaceNormal, Vector2 impactVelocity, bool isBall, bool isDashing)
+    {
+        if (!isBall) return false;
+        if (isDashing) return true;
+
+        float impactSpeedIntoSurface = Mathf.Abs(Vector2.Dot(impactVelocity, -surfaceNormal));
+
+        if (surfaceNormal.y > 0.5f)
+            return impactSpeedIntoSurface >= (data != null ? data.minFloorBounceImpactSpeed : 11f);
+
+        if (Mathf.Abs(surfaceNormal.x) > 0.5f)
+            return impactSpeedIntoSurface >= (data != null ? data.minWallBounceImpactSpeed : 5f);
+
+        if (surfaceNormal.y < -0.5f)
+            return impactSpeedIntoSurface >= (data != null ? data.minWallBounceImpactSpeed : 5f);
+
+        return false;
+    }
+
+    private void StartBounceDetachCooldown(Vector2 surfaceNormal)
+    {
+        detachCooldownTimer = 0.1f;
+        lastDetachedNormal = SnapToCardinal(surfaceNormal);
+        secondaryDetachedNormal = Vector2.zero;
+        ClearCornerState();
+        IsGrounded = false;
+        TargetSurfaceNormal = Vector2.up;
+        CurrentSurfaceNormal = Vector2.up;
     }
 
     private int FindFirstValidHit(int hitCount, Vector2 moveDir)
@@ -514,8 +604,8 @@ public class SlimeMotor : MonoBehaviour
         if (data == null || data.allowStoppingOnOuterCorners)
         {
             Vector2 center = position + boxCollider.offset;
-            if (TryDetectOuterCornerUnderneath(center, landedNormal, out Vector2 cornerVert, out Vector2 adjWallNormal, out float initProg) &&
-                CanAttachTo(adjWallNormal))
+            if (TryDetectOuterCornerUnderneath(center, landedNormal, out Vector2 cornerVert, out Vector2 adjWallNormal, out float initProg, out Collider2D adjCol) &&
+                CanAttachTo(adjWallNormal, adjCol))
             {
                 IsOnOuterCorner = true;
                 OuterCornerVertex = cornerVert;
@@ -547,10 +637,11 @@ public class SlimeMotor : MonoBehaviour
     }
 
     private bool TryFindAdjacentOuterCornerWall(Vector2 currentCenter, Vector2 tentativeCenter, Vector2 currentNormal, Vector2 moveDir,
-        float extentNormal, float extentTangent, float stepDist, float floorCheckDist, out Vector2 cornerPoint, out Vector2 newNormal)
+        float extentNormal, float extentTangent, float stepDist, float floorCheckDist, out Vector2 cornerPoint, out Vector2 newNormal, out Collider2D hitWallCollider)
     {
         cornerPoint = Vector2.zero;
         newNormal = Vector2.zero;
+        hitWallCollider = null;
 
         float[] depthFactors = { 0.25f, 0.50f, 0.12f };
         float probeForwardOffset = Mathf.Max(0.12f, extentTangent * 0.55f);
@@ -564,7 +655,7 @@ public class SlimeMotor : MonoBehaviour
             float probeDepth = Mathf.Max(0.05f, extentNormal * depthFactors[i]);
             Vector2 probeOrigin = tentativeCenter + moveDir * probeForwardOffset - currentNormal * (extentNormal + probeDepth);
 
-            RaycastHit2D wallHit = Physics2D.Raycast(probeOrigin, -moveDir, probeDist, data.groundLayer);
+            RaycastHit2D wallHit = Physics2D.Raycast(probeOrigin, -moveDir, probeDist, CombinedSolidMask);
             if (wallHit.collider != null && wallHit.distance > 0.0005f && Vector2.Dot(SnapToCardinal(wallHit.normal), moveDir) > 0.5f)
             {
                 validWallHit = wallHit;
@@ -575,8 +666,9 @@ public class SlimeMotor : MonoBehaviour
 
         if (!foundWall) return false;
 
+        hitWallCollider = validWallHit.collider;
         newNormal = SnapToCardinal(validWallHit.normal);
-        RaycastHit2D safeFloorHit = Physics2D.Raycast(currentCenter - moveDir * (extentTangent * 0.65f), -currentNormal, floorCheckDist, data.groundLayer);
+        RaycastHit2D safeFloorHit = Physics2D.Raycast(currentCenter - moveDir * (extentTangent * 0.65f), -currentNormal, floorCheckDist, CombinedSolidMask);
 
         float cornerAlongNormal = (safeFloorHit.collider != null && safeFloorHit.distance > 0.0005f)
             ? Vector2.Dot(safeFloorHit.point, currentNormal)
@@ -588,10 +680,11 @@ public class SlimeMotor : MonoBehaviour
     }
 
     private bool FindFrontalWallHit(Vector2 currentCenter, Vector2 currentNormal, Vector2 moveDir,
-        float extentNormal, float extentTangent, float castDist, out float distanceToWall, out Vector2 wallNormal)
+        float extentNormal, float extentTangent, float castDist, out float distanceToWall, out Vector2 wallNormal, out Collider2D wallCollider)
     {
         distanceToWall = float.MaxValue;
         wallNormal = Vector2.zero;
+        wallCollider = null;
         bool found = false;
 
         float rayLength = extentTangent + castDist;
@@ -599,7 +692,7 @@ public class SlimeMotor : MonoBehaviour
 
         foreach (var origin in origins)
         {
-            RaycastHit2D hit = Physics2D.Raycast(origin, moveDir, rayLength, data.groundLayer);
+            RaycastHit2D hit = Physics2D.Raycast(origin, moveDir, rayLength, CombinedSolidMask);
             if (hit.collider != null && hit.distance > 0.0005f && Vector2.Dot(hit.normal, moveDir) < -0.35f)
             {
                 float d = Mathf.Max(0f, hit.distance - extentTangent);
@@ -607,6 +700,7 @@ public class SlimeMotor : MonoBehaviour
                 {
                     distanceToWall = d;
                     wallNormal = SnapToCardinal(hit.normal);
+                    wallCollider = hit.collider;
                     found = true;
                 }
             }
@@ -624,6 +718,7 @@ public class SlimeMotor : MonoBehaviour
             {
                 distanceToWall = hitBuffer[i].distance;
                 wallNormal = SnapToCardinal(hitBuffer[i].normal);
+                wallCollider = hitBuffer[i].collider;
                 found = true;
             }
         }
@@ -631,16 +726,17 @@ public class SlimeMotor : MonoBehaviour
         return found;
     }
 
-    private bool TryDetectOuterCornerUnderneath(Vector2 center, Vector2 surfaceNormal, out Vector2 cornerVertex, out Vector2 adjacentWallNormal, out float initialProgress)
+    private bool TryDetectOuterCornerUnderneath(Vector2 center, Vector2 surfaceNormal, out Vector2 cornerVertex, out Vector2 adjacentWallNormal, out float initialProgress, out Collider2D adjacentWallCollider)
     {
         cornerVertex = Vector2.zero;
         adjacentWallNormal = Vector2.zero;
+        adjacentWallCollider = null;
         initialProgress = 0f;
 
         float extentNormal = GetColliderExtent(-surfaceNormal);
         float floorDist = extentNormal + Mathf.Max(0.25f, data.skinWidth * 8f);
 
-        RaycastHit2D centerFloorHit = Physics2D.Raycast(center, -surfaceNormal, floorDist, data.groundLayer);
+        RaycastHit2D centerFloorHit = Physics2D.Raycast(center, -surfaceNormal, floorDist, CombinedSolidMask);
         if (centerFloorHit.collider != null && centerFloorHit.distance > 0.0005f && Vector2.Dot(SnapToCardinal(centerFloorHit.normal), surfaceNormal) > 0.6f)
             return false;
 
@@ -653,10 +749,10 @@ public class SlimeMotor : MonoBehaviour
             Vector2 overhangDir = tangentCW * sign;
             Vector2 supportSideOrigin = center - overhangDir * (extentTangent * 0.85f);
 
-            RaycastHit2D supportHit = Physics2D.Raycast(supportSideOrigin, -surfaceNormal, floorDist, data.groundLayer);
+            RaycastHit2D supportHit = Physics2D.Raycast(supportSideOrigin, -surfaceNormal, floorDist, CombinedSolidMask);
             if (supportHit.collider != null && supportHit.distance > 0.0005f && Vector2.Dot(SnapToCardinal(supportHit.normal), surfaceNormal) > 0.6f)
             {
-                if (TryFindAdjacentOuterCornerWall(supportSideOrigin, center, surfaceNormal, overhangDir, extentNormal, extentTangent, 0.05f, floorDist, out cornerVertex, out adjacentWallNormal))
+                if (TryFindAdjacentOuterCornerWall(supportSideOrigin, center, surfaceNormal, overhangDir, extentNormal, extentTangent, 0.05f, floorDist, out cornerVertex, out adjacentWallNormal, out adjacentWallCollider))
                 {
                     float overhangAmount = Mathf.Max(0f, Vector2.Dot(center - cornerVertex, overhangDir));
                     initialProgress = Mathf.Clamp(overhangAmount / Mathf.Max(0.1f, extentTangent), 0.08f, 0.50f);
@@ -676,11 +772,11 @@ public class SlimeMotor : MonoBehaviour
         Vector2[] dirs = { tangent, -tangent };
         foreach (var dir in dirs)
         {
-            RaycastHit2D hit = Physics2D.Raycast(center, dir, pocketCheckDist, data.groundLayer);
+            RaycastHit2D hit = Physics2D.Raycast(center, dir, pocketCheckDist, CombinedSolidMask);
             if (hit.collider != null && hit.distance > 0.0005f)
             {
                 Vector2 hitNormal = SnapToCardinal(hit.normal);
-                if (Mathf.Abs(Vector2.Dot(hitNormal, surfaceNormal)) < 0.25f && CanAttachTo(hitNormal))
+                if (Mathf.Abs(Vector2.Dot(hitNormal, surfaceNormal)) < 0.25f && CanAttachTo(hitNormal, hit.collider))
                 {
                     IsInInnerCornerPocket = true;
                     InnerCornerAdjacentNormal = hitNormal;
