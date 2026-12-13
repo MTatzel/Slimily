@@ -55,6 +55,8 @@ Slime/
   SlimeGroundedState.cs.meta
   SlimeInput.cs
   SlimeInput.cs.meta
+  SlimeMeshDeformer.cs
+  SlimeMeshDeformer.cs.meta
   SlimeMotor.cs
   SlimeMotor.cs.meta
   SlimeState.cs
@@ -1195,6 +1197,420 @@ fileFormatVersion: 2
 guid: cd90961bf153d324c809c7a781b3bbfe
 </file>
 
+<file path="Slime/SlimeMeshDeformer.cs">
+using UnityEngine;
+
+[RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
+public class SlimeMeshDeformer : MonoBehaviour
+{
+    [Header("Größe & Gitter-Auflösung")]
+    [SerializeField] private float width = 0.85f;
+    [SerializeField] private float height = 0.65f;
+    [SerializeField] private int gridX = 18;
+    [SerializeField] private int gridY = 10;
+
+    [Header("Pudding-Feder: Vertikal (Landung, Sprung, Bounce)")]
+    [SerializeField] private float stretchStiffness = 175f;
+    [SerializeField] private float stretchDamping = 6.5f;
+    [SerializeField] private float bellyBulgeStrength = 0.35f;
+
+    [Header("Pudding-Feder: Horizontal (Nach vorne lehnen)")]
+    [SerializeField] private float leanStiffness = 140f;
+    [SerializeField] private float leanDamping = 8.5f;
+    [SerializeField] private float forwardLeanAmount = 0.032f;
+    [SerializeField] private float maxForwardLean = 0.28f;
+
+    [Header("Luft-Form & Wand-Klatscher (Versteckte Rotation)")]
+    [Tooltip("Wie rund der Slime in der Luft wird (versteckt die Drehung beim Wand-Aufprall)")]
+    [Range(0f, 1f)] [SerializeField] private float airBlobRoundness = 0.65f;
+    [Tooltip("Wie stark er beim Klatschen an eine Wand/Decke breitgedrückt wird")]
+    [Range(0.15f, 0.55f)] [SerializeField] private float wallSplatSquash = 0.42f;
+    [Tooltip("Wie schnell der Klatscher in die normale Wand-Form übergeht")]
+    [SerializeField] private float splatMeltSpeed = 8f;
+
+    [Header("Zustands-Übergänge (Weiches Morphen)")]
+    [Tooltip("Wie schnell der Slime IN Ballon/Flummi wechselt")]
+    [SerializeField] private float formEnterSpeed = 12f;
+    [Tooltip("Wie weich der Slime AUS Ballon/Flummi zurück in Normalform morpht")]
+    [SerializeField] private float formExitSpeed = 4.5f;
+    [Tooltip("Feder-Steifigkeit für Größenwechsel (z. B. Ballon -> Wand)")]
+    [SerializeField] private float scaleStiffness = 130f;
+    [SerializeField] private float scaleDamping = 11f;
+    [Tooltip("Extra-Stauchung, wenn der aufgeblasene Ballon gegen eine Fläche klatscht")]
+    [Range(0f, 0.5f)] [SerializeField] private float balloonSplatStrength = 0.25f;
+
+    [Header("Ballon-Schweben & Flummi-Kugel")]
+    [Tooltip("0 = gar kein Lehnen beim Schweben, 0.15 = ganz leichtes Mitschwingen")]
+    [Range(0f, 0.5f)] [SerializeField] private float floatLeanMultiplier = 0.12f;
+    [Range(0.5f, 1.3f)] [SerializeField] private float balloonRoundness = 0.92f;
+    [Range(0.8f, 1.5f)] [SerializeField] private float ballRadiusMultiplier = 1.15f;
+    [Tooltip("Zieht die schmalere Oberseite der Kuppel-Grafik rund")]
+    [Range(0f, 0.5f)] [SerializeField] private float roundTopExpand = 0.22f;
+    [Tooltip("Hebt die unteren Ecken leicht an, damit der Boden rund wird")]
+    [Range(0f, 0.4f)] [SerializeField] private float bottomCornerLift = 0.16f;
+    [Tooltip("Flacht die Mitte oben & unten leicht ab (gegen Spitzen)")]
+    [Range(0f, 0.25f)] [SerializeField] private float poleFlatten = 0.08f;
+
+    [Header("Bewegung, Außen- & Innen-Ecken")]
+    [SerializeField] private float idleBreathSpeed = 3.2f;
+    [SerializeField] private float idleBreathAmount = 0.04f;
+    [SerializeField] private float cornerRoundRadius = 0.18f;
+    [Tooltip("Wie stark sich die Seiten in einer 90°-Innen-Ecke an Wand & Boden schmiegen")]
+    [Range(0f, 0.5f)] [SerializeField] private float innerCornerFill = 0.30f;
+    [Tooltip("Zieht die untere Mitte leicht in die 90°-Ecke hinein")]
+    [Range(0f, 0.25f)] [SerializeField] private float innerCornerTipPull = 0.10f;
+
+    private Mesh _mesh;
+    private MeshRenderer _meshRenderer;
+    private MaterialPropertyBlock _propBlock;
+
+    private Vector3[] _baseVertices;
+    private Vector3[] _deformedVertices;
+
+    private float _currentStretch = 0f;
+    private float _stretchVelocity = 0f;
+
+    private float _currentLeanX = 0f;
+    private float _leanVelocityX = 0f;
+
+    // Außen-Ecken-Status
+    private bool _wasOnOuterCorner = false;
+    private float _cornerWrapBlend = 0f;
+    private Vector2 _lastCornerVertex;
+    private Vector2 _lastNormalA = Vector2.up;
+    private Vector2 _lastNormalB = Vector2.right;
+    private float _smoothedCornerProgress = 0.5f;
+
+    // Innen-Ecken-Status
+    private float _innerCornerBlend = 0f;
+
+    // Weiche Form-, Luft- und Splat-Übergänge
+    private float _currentAirBlend = 0f;
+    private float _splatSoftBlend = 0f;
+    private float _currentBallBlend = 0f;
+    private float _currentFloatBlend = 0f;
+    private float _currentScaleMult = 1f;
+    private float _scaleVelocity = 0f;
+
+    private static readonly int ColorPropId = Shader.PropertyToID("_Color");
+
+    public float CurrentBallBlend => _currentBallBlend;
+    public float CurrentFloatBlend => _currentFloatBlend;
+
+    private void Awake()
+    {
+        _meshRenderer = GetComponent<MeshRenderer>();
+        _propBlock = new MaterialPropertyBlock();
+        GenerateGridMesh();
+    }
+
+    private void GenerateGridMesh()
+    {
+        _mesh = new Mesh { name = "SlimeDynamicMesh" };
+        GetComponent<MeshFilter>().mesh = _mesh;
+
+        int vertCount = (gridX + 1) * (gridY + 1);
+        _baseVertices = new Vector3[vertCount];
+        _deformedVertices = new Vector3[vertCount];
+        Vector2[] uvs = new Vector2[vertCount];
+        int[] triangles = new int[gridX * gridY * 6];
+
+        int v = 0;
+        for (int y = 0; y <= gridY; y++)
+        {
+            float vCoord = (float)y / gridY;
+            float posY = (vCoord - 0.5f) * height;
+
+            for (int x = 0; x <= gridX; x++)
+            {
+                float uCoord = (float)x / gridX;
+                float posX = (uCoord - 0.5f) * width;
+
+                _baseVertices[v] = new Vector3(posX, posY, 0f);
+                _deformedVertices[v] = _baseVertices[v];
+                uvs[v] = new Vector2(uCoord, vCoord);
+                v++;
+            }
+        }
+
+        int t = 0;
+        for (int y = 0; y < gridY; y++)
+        {
+            for (int x = 0; x < gridX; x++)
+            {
+                int bottomLeft = y * (gridX + 1) + x;
+                int bottomRight = bottomLeft + 1;
+                int topLeft = bottomLeft + (gridX + 1);
+                int topRight = topLeft + 1;
+
+                triangles[t++] = bottomLeft;
+                triangles[t++] = topLeft;
+                triangles[t++] = topRight;
+
+                triangles[t++] = bottomLeft;
+                triangles[t++] = topRight;
+                triangles[t++] = bottomRight;
+            }
+        }
+
+        _mesh.vertices = _baseVertices;
+        _mesh.uv = uvs;
+        _mesh.triangles = triangles;
+        _mesh.RecalculateNormals();
+        _mesh.RecalculateBounds();
+    }
+
+    public void TriggerSquashStretch(float scaleX, float scaleY)
+    {
+        float targetImpulse = (scaleY - scaleX) * 0.5f;
+
+        if (targetImpulse < 0f && _currentFloatBlend > 0.25f)
+            targetImpulse -= balloonSplatStrength * _currentFloatBlend;
+
+        _currentStretch = Mathf.Clamp(_currentStretch + targetImpulse * 0.75f, -0.58f, 0.58f);
+        _stretchVelocity += targetImpulse * 11f;
+    }
+
+    /// <summary>
+    /// Löst einen breiten Aufprall-Klatscher aus, der den sofortigen Rotations-Snap an Wänden/Decken kaschiert.
+    /// </summary>
+    public void TriggerSurfaceSplat(bool isWallOrCeiling)
+    {
+        if (!isWallOrCeiling) return;
+
+        float extraBalloon = _currentFloatBlend * balloonSplatStrength;
+        float splat = Mathf.Clamp(wallSplatSquash + extraBalloon, 0.2f, 0.58f);
+
+        _currentStretch = -splat;
+        _stretchVelocity = -3.5f;
+        _currentLeanX = 0f;
+        _leanVelocityX = 0f;
+
+        // Behält die runde Luft-/Ballon-Weichheit kurz bei und schmilzt sie dann in die Wand-Form
+        _splatSoftBlend = Mathf.Clamp01(Mathf.Max(0.75f, _currentFloatBlend));
+    }
+
+    public void ResetDeformation()
+    {
+        _currentStretch = 0f;
+        _stretchVelocity = 0f;
+        _currentLeanX = 0f;
+        _leanVelocityX = 0f;
+        _wasOnOuterCorner = false;
+        _cornerWrapBlend = 0f;
+        _innerCornerBlend = 0f;
+        _currentAirBlend = 0f;
+        _splatSoftBlend = 0f;
+        _currentBallBlend = 0f;
+        _currentFloatBlend = 0f;
+        _currentScaleMult = 1f;
+        _scaleVelocity = 0f;
+        SetTintColor(Color.white);
+    }
+
+    public void SetTintColor(Color color)
+    {
+        if (_meshRenderer == null || _propBlock == null) return;
+        _meshRenderer.GetPropertyBlock(_propBlock);
+        _propBlock.SetColor(ColorPropId, color);
+        _meshRenderer.SetPropertyBlock(_propBlock);
+    }
+
+    public void UpdateDeformation(
+        float localMoveSpeedX,
+        bool isGrounded,
+        bool isOnOuterCorner,
+        Vector2 cornerVertex,
+        Vector2 cornerNormalA,
+        Vector2 cornerNormalB,
+        float cornerProgress,
+        bool isInInnerCorner,
+        bool isBallMode,
+        bool isFloating,
+        float targetScaleMult,
+        float deltaTime)
+    {
+        if (_mesh == null || deltaTime <= 0.0001f) return;
+
+        // 1. Vertikale Pudding-Feder
+        float stretchForce = -stretchStiffness * _currentStretch - stretchDamping * _stretchVelocity;
+        _stretchVelocity += stretchForce * deltaTime;
+        _currentStretch += _stretchVelocity * deltaTime;
+
+        // 2. Horizontale Feder
+        float leanFactor = isBallMode ? 0f : Mathf.Lerp(1f, floatLeanMultiplier, _currentFloatBlend);
+        if (!isGrounded) leanFactor *= 0.45f; // In der Luft weniger starres Kippen
+        float targetLean = Mathf.Clamp(localMoveSpeedX * forwardLeanAmount * leanFactor, -maxForwardLean, maxForwardLean);
+        float leanForce = leanStiffness * (targetLean - _currentLeanX) - leanDamping * _leanVelocityX;
+        _leanVelocityX += leanForce * deltaTime;
+        _currentLeanX += _leanVelocityX * deltaTime;
+
+        // 3. Weiche Übergänge für Luft-Blob, Splat, Flummi & Ballon
+        bool isAirBlob = !isGrounded && !isBallMode && !isFloating;
+        float airRate = isAirBlob ? 11f : 8f;
+        _currentAirBlend = Mathf.Lerp(_currentAirBlend, isAirBlob ? 1f : 0f, 1f - Mathf.Exp(-airRate * deltaTime));
+        _splatSoftBlend = Mathf.Lerp(_splatSoftBlend, 0f, 1f - Mathf.Exp(-splatMeltSpeed * deltaTime));
+
+        float ballRate = isBallMode ? formEnterSpeed : formExitSpeed;
+        float floatRate = isFloating ? formEnterSpeed : formExitSpeed;
+        _currentBallBlend = Mathf.Lerp(_currentBallBlend, isBallMode ? 1f : 0f, 1f - Mathf.Exp(-ballRate * deltaTime));
+        _currentFloatBlend = Mathf.Lerp(_currentFloatBlend, isFloating ? 1f : 0f, 1f - Mathf.Exp(-floatRate * deltaTime));
+
+        // 4. Elastische Feder für die Gesamtgröße
+        float scaleForce = scaleStiffness * (targetScaleMult - _currentScaleMult) - scaleDamping * _scaleVelocity;
+        _scaleVelocity += scaleForce * deltaTime;
+        _currentScaleMult = Mathf.Max(0.5f, _currentScaleMult + _scaleVelocity * deltaTime);
+
+        // 5. Außen-Ecken-Übergang
+        if (isOnOuterCorner && !isBallMode && !isFloating)
+        {
+            float clampedProg = Mathf.Clamp01(cornerProgress);
+            if (!_wasOnOuterCorner)
+                _smoothedCornerProgress = clampedProg;
+            else
+                _smoothedCornerProgress = Mathf.Lerp(_smoothedCornerProgress, clampedProg, 28f * deltaTime);
+
+            _lastCornerVertex = cornerVertex;
+            _lastNormalA = cornerNormalA.normalized;
+            _lastNormalB = cornerNormalB.normalized;
+            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 1f, 14f * deltaTime);
+            _wasOnOuterCorner = true;
+        }
+        else
+        {
+            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 0f, 14f * deltaTime);
+            _wasOnOuterCorner = false;
+        }
+
+        // 6. Innen-Ecken-Übergang
+        float targetInner = (isInInnerCorner && !isBallMode && !isFloating) ? 1f : 0f;
+        _innerCornerBlend = Mathf.MoveTowards(_innerCornerBlend, targetInner, 14f * deltaTime);
+
+        // 7. Vertices berechnen
+        float idleWeight = Mathf.Clamp01(1f - Mathf.Max(_currentBallBlend, _currentFloatBlend));
+        float breath = Mathf.Sin(Time.time * idleBreathSpeed) * idleBreathAmount * idleWeight;
+        float totalStretch = Mathf.Clamp(_currentStretch + breath, -0.58f, 0.58f);
+
+        float scaleY = 1f + totalStretch;
+        float scaleX = 1f - totalStretch * 0.85f;
+        float halfH = height * 0.5f;
+        float halfW = width * 0.5f;
+        float avgRadius = (halfW + halfH) * 0.5f;
+
+        Vector2 tangentA = new Vector2(_lastNormalA.y, -_lastNormalA.x);
+        float sideSign = Vector2.Dot(tangentA, _lastNormalB) >= 0f ? 1f : -1f;
+        float cornerShift = (_smoothedCornerProgress - 0.5f) * (width * 0.72f);
+
+        // Kombinierte Rundheit für Luft-Blob und Wand-Splat
+        float softBlobBlend = Mathf.Clamp01(Mathf.Max(_currentAirBlend * airBlobRoundness, _splatSoftBlend * 0.75f));
+
+        for (int i = 0; i < _baseVertices.Length; i++)
+        {
+            Vector3 p = _baseVertices[i];
+
+            float uNorm = p.x / halfW;
+            float vNorm = (p.y / height) + 0.5f;
+            float vCentered = (vNorm - 0.5f) * 2f;
+
+            // A) Normale Boden-/Wandform
+            float bellyCurve = Mathf.Sin(vNorm * Mathf.PI);
+            float bulge = -totalStretch * bellyBulgeStrength * bellyCurve;
+
+            float x = p.x * (Mathf.Lerp(1f, scaleX, vNorm) + bulge);
+            float y = (p.y + halfH) * scaleY - halfH;
+
+            // B) Nach vorne lehnen
+            x += _currentLeanX * (vNorm * vNorm);
+
+            // C) 90°-Innen-Ecke ausfüllen
+            if (_innerCornerBlend > 0.001f)
+            {
+                float absU = Mathf.Abs(uNorm);
+                float vLift = absU * innerCornerFill * (1f - vNorm * 0.45f);
+                float tipPull = (1f - absU) * (1f - vNorm) * innerCornerTipPull;
+                y += (vLift - tipPull) * _innerCornerBlend;
+            }
+
+            // D) Runde Basis (genutzt für Luft-Blob, Splat, Ballon & Flummi)
+            float u2 = uNorm * uNorm;
+            float topMask = Mathf.Clamp01(vCentered);
+            float bottomMask = Mathf.Clamp01(-vCentered);
+
+            float roundX = uNorm * (1f + topMask * roundTopExpand - bottomMask * 0.08f);
+            float roundY = vCentered
+                         + bottomMask * u2 * bottomCornerLift
+                         - Mathf.Sign(vCentered) * (1f - u2) * poleFlatten;
+
+            Vector2 unitCircle = new Vector2(roundX, roundY);
+
+            // Luft-Tropfen & weicher Wand-Klatscher (bleibt beim Klatscher bündig an der Oberfläche verankert)
+            if (softBlobBlend > 0.001f)
+            {
+                Vector2 blobPos = unitCircle * (avgRadius * 0.96f);
+                float blobX = blobPos.x * (scaleX + bulge * 0.6f);
+                float blobY = (blobPos.y + halfH) * scaleY - halfH;
+
+                x = Mathf.Lerp(x, blobX, softBlobBlend);
+                y = Mathf.Lerp(y, blobY, softBlobBlend);
+            }
+
+            // Ballon-Schweben
+            if (_currentFloatBlend > 0.001f)
+            {
+                Vector2 balloonPos = unitCircle * (avgRadius * balloonRoundness);
+                balloonPos.x *= Mathf.Lerp(1f, scaleX, 0.55f);
+                balloonPos.y = (balloonPos.y + halfH) * Mathf.Lerp(1f, scaleY, 0.55f) - halfH;
+                balloonPos.x += _currentLeanX * 0.5f;
+
+                x = Mathf.Lerp(x, balloonPos.x, _currentFloatBlend);
+                y = Mathf.Lerp(y, balloonPos.y, _currentFloatBlend);
+            }
+
+            // Flummi-Kugel
+            if (_currentBallBlend > 0.001f)
+            {
+                Vector2 ballPos = unitCircle * (avgRadius * ballRadiusMultiplier);
+                x = Mathf.Lerp(x, ballPos.x, _currentBallBlend);
+                y = Mathf.Lerp(y, ballPos.y, _currentBallBlend);
+            }
+
+            Vector3 finalLocalPos = new Vector3(x * _currentScaleMult, y * _currentScaleMult, 0f);
+
+            // E) 90°-Schmiegen um Außen-Ecken
+            if (_cornerWrapBlend > 0.001f && !isBallMode && !isFloating)
+            {
+                float s = (x * _currentScaleMult) * sideSign + cornerShift;
+                float h = Mathf.Max(0f, (y + halfH) * _currentScaleMult);
+
+                Vector2 surfacePoint = s < 0f
+                    ? _lastCornerVertex + _lastNormalB * s
+                    : _lastCornerVertex - _lastNormalA * s;
+
+                float rawBlend = Mathf.Clamp01((s + cornerRoundRadius) / (2f * cornerRoundRadius));
+                float smoothBlend = Mathf.SmoothStep(0f, 1f, rawBlend);
+                Vector2 smoothNormal = Vector2.Lerp(_lastNormalA, _lastNormalB, smoothBlend).normalized;
+
+                Vector2 worldPos = surfacePoint + smoothNormal * h;
+                Vector3 wrappedLocalPos = transform.InverseTransformPoint(new Vector3(worldPos.x, worldPos.y, transform.position.z));
+                wrappedLocalPos.z = 0f;
+
+                finalLocalPos = Vector3.Lerp(finalLocalPos, wrappedLocalPos, _cornerWrapBlend);
+            }
+
+            _deformedVertices[i] = finalLocalPos;
+        }
+
+        _mesh.vertices = _deformedVertices;
+        _mesh.RecalculateBounds();
+    }
+}
+</file>
+
+<file path="Slime/SlimeMeshDeformer.cs.meta">
+fileFormatVersion: 2
+guid: 1f563ebb5e3c46745b68088c844166bf
+</file>
+
 <file path="Slime/SlimeMotor.cs">
 using System;
 using UnityEngine;
@@ -2082,15 +2498,10 @@ public class SlimeVisuals : MonoBehaviour
     private SlimeAbilities abilities;
     private Transform visualTransform;
     private SlimeData data;
-    private SpriteRenderer visualRenderer;
+    private SlimeMeshDeformer meshDeformer;
 
-    private Sprite defaultSprite;
-    private Sprite fallbackBallSprite;
-    private Color defaultSpriteColor = Color.white;
-    private Vector3 defaultVisualScale = Vector3.one;
-    private Vector2 currentScaleDeform = Vector2.one;
-    private float currentModeScale = 1f;
     private float currentBallRollAngle = 0f;
+    private bool wasGrounded = false;
 
     public void Initialize(SlimeMotor slimeMotor, SlimeAbilities slimeAbilities, Transform targetVisualTransform, SlimeData slimeData)
     {
@@ -2100,55 +2511,43 @@ public class SlimeVisuals : MonoBehaviour
         data = slimeData;
 
         if (visualTransform != null)
-        {
-            defaultVisualScale = visualTransform.localScale;
-            visualRenderer = visualTransform.GetComponentInChildren<SpriteRenderer>();
-        }
-        if (visualRenderer == null)
-            visualRenderer = GetComponentInChildren<SpriteRenderer>();
-        if (visualRenderer != null)
-        {
-            defaultSprite = visualRenderer.sprite;
-            defaultSpriteColor = visualRenderer.color;
-        }
+            meshDeformer = visualTransform.GetComponent<SlimeMeshDeformer>();
+        if (meshDeformer == null)
+            meshDeformer = GetComponentInChildren<SlimeMeshDeformer>();
     }
 
     public void ResetVisuals()
     {
-        if (visualRenderer != null)
-        {
-            visualRenderer.sprite = defaultSprite;
-            visualRenderer.color = defaultSpriteColor;
-        }
-        if (visualTransform != null) visualTransform.localScale = defaultVisualScale;
-        currentScaleDeform = Vector2.one;
-        currentModeScale = 1f;
         currentBallRollAngle = 0f;
+        wasGrounded = false;
+        if (meshDeformer != null)
+            meshDeformer.ResetDeformation();
     }
 
     public void ApplySquashAndStretch(float scaleX, float scaleY)
     {
         if (data != null && !data.enableSquashAndStretch) return;
-        currentScaleDeform = new Vector2(scaleX, scaleY);
+        if (meshDeformer != null)
+            meshDeformer.TriggerSquashStretch(scaleX, scaleY);
     }
 
     public void UpdateVisuals(float invincibilityTimer)
     {
         transform.rotation = Quaternion.identity;
-        UpdateSpriteAndColor(invincibilityTimer);
-
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
 
         bool isFloating = abilities != null && abilities.IsBalloonFloating;
         bool isBall = abilities != null && abilities.IsBallMode;
+        bool isGrounded = motor.IsGrounded;
+        bool justLanded = isGrounded && !wasGrounded;
 
+        // 1. Rotation & Position an der Oberfläche
         if (isBall)
         {
-            // Kontinuierliche Roll-Drehung anhand der Geschwindigkeit
             float spinRate = (data != null && data.ballRollRotationSpeed > 0f) ? data.ballRollRotationSpeed : 65f;
             currentBallRollAngle -= motor.Velocity.x * spinRate * Time.deltaTime;
             visualTransform.rotation = Quaternion.Euler(0f, 0f, currentBallRollAngle);
-            visualTransform.localPosition = Vector2.MoveTowards(visualTransform.localPosition, motor.BoxCollider.offset, 20f * Time.deltaTime);
+            visualTransform.localPosition = Vector3.Lerp(visualTransform.localPosition, motor.BoxCollider.offset, 1f - Mathf.Exp(-14f * Time.deltaTime));
         }
         else
         {
@@ -2158,95 +2557,81 @@ public class SlimeVisuals : MonoBehaviour
             else if (motor.IsOnOuterCorner)
                 desiredVisualNormal = motor.EffectiveSurfaceNormal;
             else if (motor.IsInInnerCornerPocket && motor.InnerCornerAdjacentNormal.sqrMagnitude > 0.1f)
-                desiredVisualNormal = (motor.CurrentSurfaceNormal + motor.InnerCornerAdjacentNormal * 0.75f).normalized;
+                desiredVisualNormal = (motor.CurrentSurfaceNormal + motor.InnerCornerAdjacentNormal).normalized;
 
             float targetAngle = Mathf.Atan2(desiredVisualNormal.y, desiredVisualNormal.x) * Mathf.Rad2Deg - 90f;
             Quaternion targetRot = Quaternion.Euler(0f, 0f, targetAngle);
-            float rotSpeed = (data != null && data.alignRotationSpeed > 0f) ? data.alignRotationSpeed : 580f;
-            visualTransform.rotation = Quaternion.RotateTowards(visualTransform.rotation, targetRot, rotSpeed * Time.deltaTime);
 
             float halfColHeight = motor.BoxCollider.size.y * 0.5f;
-            Vector2 targetOffset = (Vector2)motor.BoxCollider.offset - desiredVisualNormal * (halfColHeight - 0.26f);
-            visualTransform.localPosition = Vector2.MoveTowards(visualTransform.localPosition, targetOffset, 20f * Time.deltaTime);
-        }
+            Vector2 targetOffset = (Vector2)motor.BoxCollider.offset - desiredVisualNormal * (halfColHeight - 0.28f);
 
-        float recovery = (data != null && data.squashRecoverySpeed > 0f) ? data.squashRecoverySpeed : 12f;
-        currentScaleDeform = Vector2.MoveTowards(currentScaleDeform, Vector2.one, recovery * Time.deltaTime);
-
-        float targetModeScale = 1f;
-        if (isFloating)
-        {
-            float baseInflate = (data != null && data.balloonScaleMultiplier > 1f) ? data.balloonScaleMultiplier : 1.35f;
-            targetModeScale = baseInflate + Mathf.Sin(Time.time * 14f) * 0.035f;
-        }
-        else if (isBall)
-        {
-            targetModeScale = (data != null && data.ballModeScaleMultiplier > 0.5f) ? data.ballModeScaleMultiplier : 0.88f;
-        }
-
-        currentModeScale = Mathf.MoveTowards(currentModeScale, targetModeScale, 12f * Time.deltaTime);
-
-        visualTransform.localScale = new Vector3(
-            defaultVisualScale.x * currentScaleDeform.x * currentModeScale,
-            defaultVisualScale.y * currentScaleDeform.y * currentModeScale,
-            defaultVisualScale.z
-        );
-    }
-
-    private void UpdateSpriteAndColor(float invincibilityTimer)
-    {
-        if (visualRenderer == null) return;
-
-        bool isBall = abilities != null && abilities.IsBallMode;
-
-        if (isBall)
-            visualRenderer.sprite = (data != null && data.ballSprite != null) ? data.ballSprite : GetOrCreateFallbackBallSprite();
-        else if (defaultSprite != null)
-            visualRenderer.sprite = defaultSprite;
-
-        Color baseColor = (isBall && data != null) ? data.ballModeTint : defaultSpriteColor;
-
-        visualRenderer.color = invincibilityTimer <= 0f
-            ? baseColor
-            : Color.Lerp(baseColor, new Color(1f, 0.2f, 0.2f, 0.45f), Mathf.PingPong(Time.time * 18f, 1f));
-    }
-
-    private Sprite GetOrCreateFallbackBallSprite()
-    {
-        if (fallbackBallSprite != null) return fallbackBallSprite;
-
-        const int size = 64;
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        float center = (size - 1) * 0.5f;
-        float radiusSq = (size * 0.46f) * (size * 0.46f);
-
-        // Kleiner dunklerer Punkt nahe dem Rand, damit man das Rollen sofort sieht
-        Vector2 dotCenter = new Vector2(center + size * 0.2f, center + size * 0.14f);
-        float dotRadiusSq = (size * 0.09f) * (size * 0.09f);
-
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
+            // Versteckte Rotation: Beim Landen aus der Luft an Wand/Decke sofort snappen + breit klatschen!
+            float angleDiff = Quaternion.Angle(visualTransform.rotation, targetRot);
+            if (justLanded && angleDiff > 35f)
             {
-                float dx = x - center;
-                float dy = y - center;
-                if ((dx * dx + dy * dy) <= radiusSq)
-                {
-                    float ddx = x - dotCenter.x;
-                    float ddy = y - dotCenter.y;
-                    bool isDot = (ddx * ddx + ddy * ddy) <= dotRadiusSq;
-                    tex.SetPixel(x, y, isDot ? new Color(0.65f, 0.65f, 0.65f, 1f) : Color.white);
-                }
-                else
-                {
-                    tex.SetPixel(x, y, Color.clear);
-                }
+                visualTransform.rotation = targetRot;
+                visualTransform.localPosition = targetOffset;
+                meshDeformer?.TriggerSurfaceSplat(true);
             }
+            else
+            {
+                float floatBlend = meshDeformer != null ? meshDeformer.CurrentFloatBlend : 0f;
+                float baseRotSmooth = (data != null && data.alignRotationSpeed > 0f) ? data.alignRotationSpeed / 36f : 16f;
+                float rotSmooth = Mathf.Lerp(baseRotSmooth, baseRotSmooth * 0.55f, floatBlend);
+
+                visualTransform.rotation = Quaternion.Slerp(visualTransform.rotation, targetRot, 1f - Mathf.Exp(-rotSmooth * Time.deltaTime));
+
+                float posSmooth = Mathf.Lerp(18f, 10f, floatBlend);
+                visualTransform.localPosition = Vector3.Lerp(visualTransform.localPosition, targetOffset, 1f - Mathf.Exp(-posSmooth * Time.deltaTime));
+            }
+
+            currentBallRollAngle = visualTransform.eulerAngles.z;
         }
 
-        tex.Apply();
-        fallbackBallSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
-        return fallbackBallSprite;
+        // 2. Daten inklusive Boden-/Luft-Status ans Mesh übergeben
+        if (meshDeformer != null)
+        {
+            float localSpeedX = isGrounded
+                ? motor.Velocity.x
+                : visualTransform.InverseTransformDirection(motor.Velocity).x;
+
+            float targetScaleMult = 1f;
+            if (isFloating)
+            {
+                float baseInflate = (data != null && data.balloonScaleMultiplier > 1f) ? data.balloonScaleMultiplier : 1.35f;
+                targetScaleMult = baseInflate + Mathf.Sin(Time.time * 14f) * 0.035f;
+            }
+            else if (isBall)
+            {
+                targetScaleMult = (data != null && data.ballModeScaleMultiplier > 0.5f) ? data.ballModeScaleMultiplier : 0.88f;
+            }
+
+            meshDeformer.UpdateDeformation(
+                localSpeedX,
+                isGrounded,
+                motor.IsOnOuterCorner,
+                motor.OuterCornerVertex,
+                motor.OuterCornerNormalA,
+                motor.OuterCornerNormalB,
+                motor.OuterCornerProgress,
+                motor.IsInInnerCornerPocket,
+                isBall,
+                isFloating,
+                targetScaleMult,
+                Time.deltaTime
+            );
+
+            Color ballTint = (data != null) ? data.ballModeTint : Color.white;
+            Color baseColor = Color.Lerp(Color.white, ballTint, meshDeformer.CurrentBallBlend);
+
+            Color finalColor = invincibilityTimer <= 0f
+                ? baseColor
+                : Color.Lerp(baseColor, new Color(1f, 0.2f, 0.2f, 0.45f), Mathf.PingPong(Time.time * 18f, 1f));
+
+            meshDeformer.SetTintColor(finalColor);
+        }
+
+        wasGrounded = isGrounded;
     }
 }
 </file>

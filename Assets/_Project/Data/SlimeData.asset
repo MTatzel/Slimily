@@ -22,12 +22,30 @@ MonoBehaviour:
   groundDeceleration: 60
   airAcceleration: 35
   airDeceleration: 5
-  sprintMode: 0
-  sprintSpeed: 10
-  sprintAcceleration: 50
-  sprintBurstSpeedMultiplier: 1.35
-  sprintBurstDuration: 0.16
-  sprintBurstCooldown: 0.45
+  rollSpeed: 10.5
+  rollAcceleration: 45
+  ballGroundDeceleration: 18
+  ballAirAcceleration: 12
+  ballAirDeceleration: 2
+  ballModeSwitchCooldown: 0.18
+  ballModeScaleMultiplier: 0.88
+  ballRollRotationSpeed: 65
+  ballModeTint: {r: 0.75, g: 1, b: 0.85, a: 1}
+  ballSprite: {fileID: 0}
+  dashSpeed: 20
+  dashDuration: 0.15
+  dashEndSpeed: 8.5
+  dashCooldown: 0.14
+  maxAirDashes: 1
+  downDashSuperJumpVelocity: 17.5
+  wallBounceHorizontalSpeed: 11.5
+  wallBounceVerticalSpeed: 13.5
+  ceilingBounceSpeed: 10
+  minFloorBounceImpactSpeed: 11
+  minWallBounceImpactSpeed: 5
+  floorBounceRestitution: 0.85
+  resetDashOnElasticBounce: 1
+  maxElasticBounceChains: 2
   jumpVelocity: 14
   jumpCutMultiplier: 0.85
   lowJumpGravityMultiplier: 1.75
@@ -38,22 +56,8 @@ MonoBehaviour:
   floatFallSpeed: 0.6
   floatBrakeAcceleration: 85
   balloonScaleMultiplier: 1.35
-  blobAimMode: 0
-  blobThrowSpeed: 24
-  blobMaxRange: 7.5
-  blobRecallSpeed: 32
-  blobRadius: 0.28
-  blobReturnOnMaxRange: 1
-  blobStickLayer:
-    serializedVersion: 2
-    m_Bits: 0
-  blobAimHoldThreshold: 0.14
-  blobAimTimeScale: 1
-  blobBounceVelocity: 14.5
-  blobInteractRadius: 0.75
-  blobPostThrowGraceTime: 0.12
-  outerCornerSpeedMultiplier: 0.78
-  outerCornerArcLength: 0.44
+  outerCornerSpeedMultiplier: 0.65
+  outerCornerArcLength: 0.65
   outerCornerCurvePower: 0.82
   allowStoppingOnOuterCorners: 1
   innerCornerSpeedMultiplier: 0.82
@@ -62,6 +66,9 @@ MonoBehaviour:
   groundLayer:
     serializedVersion: 2
     m_Bits: 1
+  nonStickyLayer:
+    serializedVersion: 2
+    m_Bits: 0
   skinWidth: 0.005
   alignRotationSpeed: 720
   ceilingDetachHoldDuration: 0.25

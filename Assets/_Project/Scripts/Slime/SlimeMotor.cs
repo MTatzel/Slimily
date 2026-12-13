@@ -26,6 +26,10 @@ public class SlimeMotor : MonoBehaviour
 
     public bool IsInInnerCornerPocket { get; private set; }
     public Vector2 InnerCornerAdjacentNormal { get; private set; } = Vector2.zero;
+    public bool HasInnerCornerVisual { get; private set; }
+    public Vector2 InnerCornerVertex { get; private set; }
+    public Vector2 InnerCornerNormalA { get; private set; } = Vector2.up;
+    public Vector2 InnerCornerNormalB { get; private set; } = Vector2.left;
     private float innerCornerSlowdownTimer = 0f;
 
     private float detachCooldownTimer;
@@ -111,6 +115,7 @@ public class SlimeMotor : MonoBehaviour
 
     public void ClearCornerState()
     {
+        HasInnerCornerVisual = false;
         IsOnOuterCorner = false;
         OuterCornerProgress = 0f;
         IsInInnerCornerPocket = false;
@@ -185,6 +190,7 @@ public class SlimeMotor : MonoBehaviour
 
     public void MoveAndResolveCollisions(Vector2 deltaMovement, bool isGroundedMode, Vector2 moveInput)
     {
+        HasInnerCornerVisual = false;
         IsGrounded = false;
         HitWall = false;
         IsInInnerCornerPocket = false;
@@ -465,6 +471,7 @@ public class SlimeMotor : MonoBehaviour
                 if (IsGrounded)
                 {
                     CheckInnerCornerPocket(position + boxCollider.offset, finalNormal);
+                    UpdateInnerCornerVisualData(position + boxCollider.offset, finalNormal);
                     if (!IsInInnerCornerPocket && moveInput.sqrMagnitude < 0.04f)
                         TargetSurfaceNormal = finalNormal;
                 }
@@ -784,5 +791,48 @@ public class SlimeMotor : MonoBehaviour
                 }
             }
         }
+    }
+    private void UpdateInnerCornerVisualData(Vector2 center, Vector2 surfaceNormal)
+    {
+        Vector2 tangent = new Vector2(surfaceNormal.y, -surfaceNormal.x);
+        float skin = data != null ? data.skinWidth : 0.015f;
+        float checkDist = GetColliderExtent(tangent) + 0.55f;
+
+        float bestDist = float.MaxValue;
+        Vector2 bestNormal = Vector2.zero;
+        Vector2 bestHitPoint = Vector2.zero;
+        bool found = false;
+
+        Vector2[] dirs = { tangent, -tangent };
+        foreach (var dir in dirs)
+        {
+            RaycastHit2D hit = Physics2D.Raycast(center, dir, checkDist, CombinedSolidMask);
+            if (hit.collider != null && hit.distance > 0.0005f && hit.distance < bestDist)
+            {
+                Vector2 hitNormal = SnapToCardinal(hit.normal);
+                if (Mathf.Abs(Vector2.Dot(hitNormal, surfaceNormal)) < 0.25f && CanAttachTo(hitNormal, hit.collider))
+                {
+                    bestDist = hit.distance;
+                    bestNormal = hitNormal;
+                    bestHitPoint = hit.point;
+                    found = true;
+                }
+            }
+        }
+
+        if (!found)
+        {
+            HasInnerCornerVisual = false;
+            return;
+        }
+
+        float extentNormal = GetColliderExtent(-surfaceNormal);
+        Vector2 surfacePoint = center - surfaceNormal * (extentNormal + skin);
+
+        InnerCornerVertex = surfaceNormal * Vector2.Dot(surfacePoint, surfaceNormal)
+                          + bestNormal * Vector2.Dot(bestHitPoint, bestNormal);
+        InnerCornerNormalA = surfaceNormal;
+        InnerCornerNormalB = bestNormal;
+        HasInnerCornerVisual = true;
     }
 }

@@ -9,6 +9,7 @@ public class SlimeVisuals : MonoBehaviour
     private SlimeMeshDeformer meshDeformer;
 
     private float currentBallRollAngle = 0f;
+    private bool wasGrounded = false;
 
     public void Initialize(SlimeMotor slimeMotor, SlimeAbilities slimeAbilities, Transform targetVisualTransform, SlimeData slimeData)
     {
@@ -26,6 +27,7 @@ public class SlimeVisuals : MonoBehaviour
     public void ResetVisuals()
     {
         currentBallRollAngle = 0f;
+        wasGrounded = false;
         if (meshDeformer != null)
             meshDeformer.ResetDeformation();
     }
@@ -44,6 +46,21 @@ public class SlimeVisuals : MonoBehaviour
 
         bool isFloating = abilities != null && abilities.IsBalloonFloating;
         bool isBall = abilities != null && abilities.IsBallMode;
+        bool isGrounded = motor.IsGrounded;
+        bool justLanded = isGrounded && !wasGrounded;
+
+        // Nähe zur 90°-Innen-Ecke (0 = weit weg, 1 = direkt in der Ecke)
+        float innerCornerProximity = 0f;
+        bool hasInnerCorner = isGrounded && !motor.IsOnOuterCorner && motor.HasInnerCornerVisual;
+        if (hasInnerCorner)
+        {
+            Vector2 colCenter = (Vector2)motor.transform.position + motor.BoxCollider.offset;
+            float distToAdjacent = Vector2.Dot(colCenter - motor.InnerCornerVertex, motor.InnerCornerNormalB);
+            float halfExtent = motor.GetColliderExtent(motor.InnerCornerNormalB);
+            float excessDist = Mathf.Max(0f, distToAdjacent - halfExtent);
+            float blendRange = (data != null && data.innerCornerBlendDistance > 0.05f) ? data.innerCornerBlendDistance : 0.45f;
+            innerCornerProximity = 1f - Mathf.Clamp01(excessDist / blendRange);
+        }
 
         // 1. Rotation & Position an der Oberfläche
         if (isBall)
@@ -51,32 +68,59 @@ public class SlimeVisuals : MonoBehaviour
             float spinRate = (data != null && data.ballRollRotationSpeed > 0f) ? data.ballRollRotationSpeed : 65f;
             currentBallRollAngle -= motor.Velocity.x * spinRate * Time.deltaTime;
             visualTransform.rotation = Quaternion.Euler(0f, 0f, currentBallRollAngle);
-            visualTransform.localPosition = Vector2.MoveTowards(visualTransform.localPosition, motor.BoxCollider.offset, 20f * Time.deltaTime);
+            visualTransform.localPosition = Vector3.Lerp(visualTransform.localPosition, motor.BoxCollider.offset, 1f - Mathf.Exp(-14f * Time.deltaTime));
         }
         else
         {
             Vector2 desiredVisualNormal = motor.TargetSurfaceNormal;
             if (isFloating)
+            {
                 desiredVisualNormal = Vector2.up;
+            }
             else if (motor.IsOnOuterCorner)
+            {
                 desiredVisualNormal = motor.EffectiveSurfaceNormal;
-            else if (motor.IsInInnerCornerPocket && motor.InnerCornerAdjacentNormal.sqrMagnitude > 0.1f)
-                desiredVisualNormal = (motor.CurrentSurfaceNormal + motor.InnerCornerAdjacentNormal).normalized;
+            }
+            else if (hasInnerCorner && innerCornerProximity > 0.01f)
+            {
+                // Stufenloses Eindrehen auf die 45°-Diagonale schon vor und noch nach dem Flächenwechsel
+                Vector2 cornerBisector = (motor.InnerCornerNormalA + motor.InnerCornerNormalB).normalized;
+                desiredVisualNormal = Vector2.Lerp(motor.CurrentSurfaceNormal, cornerBisector, innerCornerProximity).normalized;
+            }
 
             float targetAngle = Mathf.Atan2(desiredVisualNormal.y, desiredVisualNormal.x) * Mathf.Rad2Deg - 90f;
             Quaternion targetRot = Quaternion.Euler(0f, 0f, targetAngle);
-            float rotSpeed = (data != null && data.alignRotationSpeed > 0f) ? data.alignRotationSpeed : 580f;
-            visualTransform.rotation = Quaternion.RotateTowards(visualTransform.rotation, targetRot, rotSpeed * Time.deltaTime);
 
             float halfColHeight = motor.BoxCollider.size.y * 0.5f;
             Vector2 targetOffset = (Vector2)motor.BoxCollider.offset - desiredVisualNormal * (halfColHeight - 0.28f);
-            visualTransform.localPosition = Vector2.MoveTowards(visualTransform.localPosition, targetOffset, 20f * Time.deltaTime);
+
+            // Versteckte Rotation: Beim Landen aus der Luft an Wand/Decke sofort snappen + breit klatschen
+            float angleDiff = Quaternion.Angle(visualTransform.rotation, targetRot);
+            if (justLanded && angleDiff > 35f)
+            {
+                visualTransform.rotation = targetRot;
+                visualTransform.localPosition = targetOffset;
+                meshDeformer?.TriggerSurfaceSplat(true);
+            }
+            else
+            {
+                float floatBlend = meshDeformer != null ? meshDeformer.CurrentFloatBlend : 0f;
+                float baseRotSmooth = (data != null && data.alignRotationSpeed > 0f) ? data.alignRotationSpeed / 36f : 16f;
+                float rotSmooth = Mathf.Lerp(baseRotSmooth, baseRotSmooth * 0.55f, floatBlend);
+
+                visualTransform.rotation = Quaternion.Slerp(visualTransform.rotation, targetRot, 1f - Mathf.Exp(-rotSmooth * Time.deltaTime));
+
+                float posSmooth = Mathf.Lerp(18f, 10f, floatBlend);
+                visualTransform.localPosition = Vector3.Lerp(visualTransform.localPosition, targetOffset, 1f - Mathf.Exp(-posSmooth * Time.deltaTime));
+            }
+
+            currentBallRollAngle = visualTransform.eulerAngles.z;
         }
 
-        // 2. Daten inklusive Außen- & Innen-Ecken ans Mesh übergeben
+        // 2. Daten inklusive Außen- & Innen-Ecken-Geometrie ans Mesh übergeben
         if (meshDeformer != null)
         {
-            float localSpeedX = motor.IsGrounded
+            float localSpeedX = isGrounded
                 ? motor.Velocity.x
                 : visualTransform.InverseTransformDirection(motor.Velocity).x;
 
@@ -93,24 +137,33 @@ public class SlimeVisuals : MonoBehaviour
 
             meshDeformer.UpdateDeformation(
                 localSpeedX,
+                isGrounded,
                 motor.IsOnOuterCorner,
                 motor.OuterCornerVertex,
                 motor.OuterCornerNormalA,
                 motor.OuterCornerNormalB,
                 motor.OuterCornerProgress,
-                motor.IsInInnerCornerPocket,
+                hasInnerCorner,
+                motor.InnerCornerVertex,
+                motor.InnerCornerNormalA,
+                motor.InnerCornerNormalB,
+                innerCornerProximity,
                 isBall,
                 isFloating,
                 targetScaleMult,
                 Time.deltaTime
             );
 
-            Color baseColor = (isBall && data != null) ? data.ballModeTint : Color.white;
+            Color ballTint = (data != null) ? data.ballModeTint : Color.white;
+            Color baseColor = Color.Lerp(Color.white, ballTint, meshDeformer.CurrentBallBlend);
+
             Color finalColor = invincibilityTimer <= 0f
                 ? baseColor
                 : Color.Lerp(baseColor, new Color(1f, 0.2f, 0.2f, 0.45f), Mathf.PingPong(Time.time * 18f, 1f));
 
             meshDeformer.SetTintColor(finalColor);
         }
+
+        wasGrounded = isGrounded;
     }
 }
