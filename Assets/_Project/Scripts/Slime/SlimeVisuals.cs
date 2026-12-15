@@ -39,7 +39,7 @@ public class SlimeVisuals : MonoBehaviour
             meshDeformer.TriggerSquashStretch(scaleX, scaleY);
     }
 
-    public void UpdateVisuals(float invincibilityTimer)
+    public void UpdateVisuals(float invincibilityTimer, bool isBlobActive = false)
     {
         transform.rotation = Quaternion.identity;
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
@@ -83,7 +83,6 @@ public class SlimeVisuals : MonoBehaviour
             }
             else if (hasInnerCorner && innerCornerProximity > 0.01f)
             {
-                // Stufenloses Eindrehen auf die 45°-Diagonale schon vor und noch nach dem Flächenwechsel
                 Vector2 cornerBisector = (motor.InnerCornerNormalA + motor.InnerCornerNormalB).normalized;
                 desiredVisualNormal = Vector2.Lerp(motor.CurrentSurfaceNormal, cornerBisector, innerCornerProximity).normalized;
             }
@@ -94,7 +93,6 @@ public class SlimeVisuals : MonoBehaviour
             float halfColHeight = motor.BoxCollider.size.y * 0.5f;
             Vector2 targetOffset = (Vector2)motor.BoxCollider.offset - desiredVisualNormal * (halfColHeight - 0.28f);
 
-            // Versteckte Rotation: Beim Landen aus der Luft an Wand/Decke sofort snappen + breit klatschen
             float angleDiff = Quaternion.Angle(visualTransform.rotation, targetRot);
             if (justLanded && angleDiff > 35f)
             {
@@ -133,6 +131,12 @@ public class SlimeVisuals : MonoBehaviour
             else if (isBall)
             {
                 targetScaleMult = (data != null && data.ballModeScaleMultiplier > 0.5f) ? data.ballModeScaleMultiplier : 0.88f;
+            }
+
+            if (isBlobActive)
+            {
+                float shrink = (data != null && data.blobShrinkScaleMultiplier > 0.3f) ? data.blobShrinkScaleMultiplier : 0.80f;
+                targetScaleMult *= shrink;
             }
 
             meshDeformer.UpdateDeformation(

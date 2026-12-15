@@ -114,4 +114,17 @@ public class SlimeData : ScriptableObject
     public float grapplePullSpeed = 22f;
     public float grappleCooldown = 0.22f;
     public float grappleMaxPullDuration = 0.45f;
+    [Header("Schleim-Blob (Schuss & Platztausch)")]
+    public float blobSpeed = 18f;
+    public float blobGravity = 0f;
+    public float blobRadius = 0.18f;
+    public float blobCooldown = 0.2f;
+    public float blobMaxLifetime = 6f;
+    public Color blobColor = new Color(0.45f, 1f, 0.72f, 1f);
+    public int blobDamage = 1;
+    public float blobEnemyBounceBackSpeed = 6.5f;
+    public float blobEnemyBounceUpVelocity = 9.5f;
+    public float blobEnemyPogoUpVelocity = 12.5f;
+    public float blobHitInvincibility = 0.3f;
+    [Range(0.5f, 1f)] public float blobShrinkScaleMultiplier = 0.80f;
 }

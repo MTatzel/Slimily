@@ -9,15 +9,18 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
+    public bool canBlob = true;
     public bool canGrapple = false;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
     public int RemainingAirDashes { get; private set; }
     public int RemainingBounceChains { get; private set; }
+    public int RemainingAirBlobs { get; private set; }
     public float RemainingFloatTime { get; private set; }
     public float DashCooldownTimer { get; private set; }
     public float BallModeSwitchCooldownTimer { get; private set; }
+    public float BlobCooldownTimer { get; private set; }
     public float GrappleCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
@@ -42,13 +45,13 @@ public class SlimeAbilities : MonoBehaviour
         if (BallModeSwitchCooldownTimer > 0f)
             BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
 
+        if (BlobCooldownTimer > 0f)
+            BlobCooldownTimer = Mathf.Max(0f, BlobCooldownTimer - deltaTime);
+
         if (GrappleCooldownTimer > 0f)
             GrappleCooldownTimer = Mathf.Max(0f, GrappleCooldownTimer - deltaTime);
     }
 
-    /// <summary>
-    /// Wechselt mit kurzem Cooldown zwischen Normal- und Kugel-Form.
-    /// </summary>
     public void UpdateBallMode(bool wantsBallMode)
     {
         bool targetState = canBallMode && wantsBallMode;
@@ -65,9 +68,6 @@ public class SlimeAbilities : MonoBehaviour
             IsBalloonFloating = false;
     }
 
-    /// <summary>
-    /// Während eines Dashes direktes Reagieren auf R2 (gedrückt = Flummi, losgelassen = Weich).
-    /// </summary>
     public void SyncBallModeDuringDash(bool wantsBallMode)
     {
         IsBallMode = canBallMode && wantsBallMode;
@@ -89,21 +89,33 @@ public class SlimeAbilities : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Modell A: In der Kugel-Form klebt der Slime nie an Wänden oder Decken – er rollt nur auf normalem Boden.
-    /// </summary>
     public bool CanAttachToSurface(Vector2 surfaceNormal)
     {
         if (IsBallMode)
             return surfaceNormal.y > 0.5f;
 
-        if (surfaceNormal.y > 0.5f) return true;                     // Boden
-        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;  // Wand
-        if (surfaceNormal.y < -0.5f) return canCeilingClimb;         // Decke
+        if (surfaceNormal.y > 0.5f) return true;
+        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;
+        if (surfaceNormal.y < -0.5f) return canCeilingClimb;
         return true;
     }
 
     public void ResetAllCharges()
+    {
+        ResetMovementCharges();
+        RemainingAirBlobs = 1;
+    }
+
+    /// <summary>
+    /// Frischt nach einem Luft-Tausch Dash/Schweben/Sprünge auf, sperrt aber weitere Luft-Blobs bis zur Landung.
+    /// </summary>
+    public void RefreshChargesAfterBlobSwap()
+    {
+        ResetMovementCharges();
+        RemainingAirBlobs = 0;
+    }
+
+    private void ResetMovementCharges()
     {
         int maxJumps = (data != null) ? Mathf.Max(1, data.maxAirJumps) : 1;
         int maxDashes = (data != null) ? Mathf.Max(1, data.maxAirDashes) : 1;
@@ -145,11 +157,11 @@ public class SlimeAbilities : MonoBehaviour
         }
     }
 
-    // --- Doppelsprung (im Flummi-Modus gesperrt) ---
+    // --- Doppelsprung ---
     public bool CanUseDoubleJump() => canDoubleJump && !IsBallMode && RemainingAirJumps > 0;
     public void ConsumeDoubleJump() => RemainingAirJumps = Mathf.Max(0, RemainingAirJumps - 1);
 
-    // --- Ballon-Schweben (im Flummi-Modus gesperrt) ---
+    // --- Ballon-Schweben ---
     public bool CanUseBalloonFloat() => canBalloonFloat && !IsBallMode && RemainingFloatTime > 0f;
 
     public void ConsumeFloatTime(float deltaTime)
@@ -157,6 +169,16 @@ public class SlimeAbilities : MonoBehaviour
         RemainingFloatTime = Mathf.Max(0f, RemainingFloatTime - deltaTime);
         if (RemainingFloatTime <= 0f)
             IsBalloonFloating = false;
+    }
+
+    // --- Schleim-Blob ---
+    public bool CanUseBlob(bool isGrounded) => canBlob && BlobCooldownTimer <= 0f && (isGrounded || RemainingAirBlobs > 0);
+
+    public void ConsumeBlobShot(bool isGrounded)
+    {
+        BlobCooldownTimer = (data != null && data.blobCooldown >= 0f) ? data.blobCooldown : 0.2f;
+        if (!isGrounded)
+            RemainingAirBlobs = Mathf.Max(0, RemainingAirBlobs - 1);
     }
 
     // --- Greifhaken (vorbereitet / inaktiv) ---

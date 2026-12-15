@@ -835,4 +835,33 @@ public class SlimeMotor : MonoBehaviour
         InnerCornerNormalB = bestNormal;
         HasInnerCornerVisual = true;
     }
+    public void TeleportTo(Vector2 targetCenter, bool attachToSurface = false, Vector2 surfaceNormal = default)
+    {
+        ClearCornerState();
+        detachCooldownTimer = 0f;
+        lastDetachedNormal = Vector2.zero;
+        secondaryDetachedNormal = Vector2.zero;
+
+        Vector2 newPos = targetCenter - boxCollider.offset;
+        if (rb != null)
+        {
+            rb.position = newPos;
+            rb.linearVelocity = Vector2.zero;
+        }
+        transform.position = new Vector3(newPos.x, newPos.y, transform.position.z);
+
+        if (attachToSurface && surfaceNormal.sqrMagnitude > 0.1f)
+        {
+            Vector2 snapped = SnapToCardinal(surfaceNormal);
+            CurrentSurfaceNormal = snapped;
+            TargetSurfaceNormal = snapped;
+            IsGrounded = true;
+        }
+        else
+        {
+            CurrentSurfaceNormal = Vector2.up;
+            TargetSurfaceNormal = Vector2.up;
+            IsGrounded = false;
+        }
+    }
 }

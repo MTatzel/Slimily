@@ -17,6 +17,7 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
+    public SlimeBlobController BlobController { get; private set; }
     public SlimeGrappleVisual GrappleVisual { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
@@ -26,12 +27,13 @@ public class SlimeController : MonoBehaviour
     public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
-    public bool IsInvincible => invincibilityTimer > 0f;
+    public bool IsInvincible => invincibilityTimer > 0f || attackInvincibilityTimer > 0f;
 
     public event Action OnDamaged;
 
     private float coyoteTimer;
     private float invincibilityTimer;
+    private float attackInvincibilityTimer;
 
     private void Awake()
     {
@@ -39,12 +41,14 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
+        BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
         GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
+        BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
@@ -76,6 +80,7 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
+        if (BlobController != null) BlobController.ClearActiveBlob();
     }
 
     private void Update()
@@ -92,8 +97,14 @@ public class SlimeController : MonoBehaviour
         if (invincibilityTimer > 0f)
             invincibilityTimer -= Time.deltaTime;
 
+        if (attackInvincibilityTimer > 0f)
+            attackInvincibilityTimer -= Time.deltaTime;
+
+        if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
+            BlobController.HandleInput();
+
         StateMachine.Update();
-        Visuals.UpdateVisuals(invincibilityTimer);
+        Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
     }
 
     private void FixedUpdate()
@@ -119,7 +130,6 @@ public class SlimeController : MonoBehaviour
 
         if (surfaceNormal.y > 0.5f)
         {
-            // Boden-Bounce (Super-Sprung bei Dash, sonst elastischer Rückprall)
             float bounceY = wasDashing
                 ? (data != null ? data.downDashSuperJumpVelocity : 17.5f)
                 : Mathf.Max(data.jumpVelocity * 0.9f, Mathf.Abs(impactVelocity.y) * data.floorBounceRestitution);
@@ -133,7 +143,6 @@ public class SlimeController : MonoBehaviour
         }
         else if (Mathf.Abs(surfaceNormal.x) > 0.5f)
         {
-            // Wand-Ricochet
             float horizSpeed = (data != null && data.wallBounceHorizontalSpeed > 1f) ? data.wallBounceHorizontalSpeed : 11.5f;
             float vertSpeed = (data != null && data.wallBounceVerticalSpeed > 1f) ? data.wallBounceVerticalSpeed : 13.5f;
 
@@ -142,7 +151,6 @@ public class SlimeController : MonoBehaviour
         }
         else
         {
-            // Decken-Bounce
             float ceilSpeed = (data != null && data.ceilingBounceSpeed > 1f) ? data.ceilingBounceSpeed : 10f;
             bounceVel = new Vector2(impactVelocity.x, -ceilSpeed);
             Visuals.ApplySquashAndStretch(1.32f, 0.72f);
@@ -156,6 +164,11 @@ public class SlimeController : MonoBehaviour
     {
         Input.ConsumeJumpBuffer();
         coyoteTimer = 0f;
+    }
+
+    public void GrantAttackInvincibility(float duration)
+    {
+        attackInvincibilityTimer = Mathf.Max(attackInvincibilityTimer, duration);
     }
 
     public void TakeDamage()
