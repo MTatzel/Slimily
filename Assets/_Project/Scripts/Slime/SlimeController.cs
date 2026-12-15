@@ -17,23 +17,21 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
-    public SlimeWhipVisual WhipVisual { get; private set; }
+    public SlimeGrappleVisual GrappleVisual { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
-    public SlimeWhipState WhipState { get; private set; }
+    public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
-    public bool IsInvincible => invincibilityTimer > 0f || isAttackInvincible || postAttackInvincibilityTimer > 0f;
+    public bool IsInvincible => invincibilityTimer > 0f;
 
     public event Action OnDamaged;
 
     private float coyoteTimer;
     private float invincibilityTimer;
-    private bool isAttackInvincible;
-    private float postAttackInvincibilityTimer;
 
     private void Awake()
     {
@@ -41,7 +39,7 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
-        WhipVisual = GetComponent<SlimeWhipVisual>() ?? gameObject.AddComponent<SlimeWhipVisual>();
+        GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
@@ -52,7 +50,7 @@ public class SlimeController : MonoBehaviour
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
-        WhipState = new SlimeWhipState(this, StateMachine, data);
+        GrappleState = new SlimeGrappleState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
         Motor.OnElasticBounce += HandleElasticBounce;
@@ -94,9 +92,6 @@ public class SlimeController : MonoBehaviour
         if (invincibilityTimer > 0f)
             invincibilityTimer -= Time.deltaTime;
 
-        if (postAttackInvincibilityTimer > 0f)
-            postAttackInvincibilityTimer -= Time.deltaTime;
-
         StateMachine.Update();
         Visuals.UpdateVisuals(invincibilityTimer);
     }
@@ -105,7 +100,7 @@ public class SlimeController : MonoBehaviour
     {
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
-                              || (StateMachine.CurrentState == WhipState && !WhipState.IsPulling && WhipState.WasGroundedOnEnter);
+                              || (StateMachine.CurrentState == GrappleState && !GrappleState.IsPulling && GrappleState.WasGroundedOnEnter);
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
     }
 
@@ -161,13 +156,6 @@ public class SlimeController : MonoBehaviour
     {
         Input.ConsumeJumpBuffer();
         coyoteTimer = 0f;
-    }
-
-    public void SetAttackInvincibility(bool active) => isAttackInvincible = active;
-
-    public void GrantPostAttackInvincibility(float duration)
-    {
-        postAttackInvincibilityTimer = Mathf.Max(postAttackInvincibilityTimer, duration);
     }
 
     public void TakeDamage()

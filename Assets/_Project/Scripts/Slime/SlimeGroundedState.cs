@@ -48,15 +48,7 @@ public class SlimeGroundedState : SlimeState
             return;
         }
 
-        // 2. Schleim-Peitsche
-        if (Input.HasBufferedAttack && Abilities.CanUseWhip())
-        {
-            Input.ConsumeAttackBuffer();
-            stateMachine.ChangeState(controller.WhipState);
-            return;
-        }
-
-        // 3. Kugel-Form mit Cooldown aktualisieren
+        // 2. Kugel-Form mit Cooldown aktualisieren
         Abilities.UpdateBallMode(Input.BallModeHeld);
 
         Vector2 surfaceNormal = Motor.EffectiveSurfaceNormal;
@@ -103,7 +95,7 @@ public class SlimeGroundedState : SlimeState
             downHoldTimer = 0f;
         }
 
-        // 4. Sprung
+        // 3. Sprung
         if (Input.HasBufferedJump)
             ExecuteJump(surfaceNormal, isOuterCorner, isCeiling, isWall);
     }

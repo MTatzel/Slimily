@@ -45,7 +45,7 @@ public class SlimeVisuals : MonoBehaviour
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
 
         bool isFloating = abilities != null && abilities.IsBalloonFloating;
-        bool isBall = abilities != null && (abilities.IsBallMode || abilities.IsWhipBallVisual);
+        bool isBall = abilities != null && abilities.IsBallMode;
         bool isGrounded = motor.IsGrounded;
         bool justLanded = isGrounded && !wasGrounded;
 

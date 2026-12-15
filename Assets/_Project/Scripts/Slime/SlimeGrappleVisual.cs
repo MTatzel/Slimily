@@ -1,9 +1,9 @@
 using UnityEngine;
 
-public class SlimeWhipVisual : MonoBehaviour
+public class SlimeGrappleVisual : MonoBehaviour
 {
     [Header("Optik (Prototyp)")]
-    [SerializeField] private Color whipColor = new Color(1f, 0.45f, 0.72f, 0.95f);
+    [SerializeField] private Color grappleColor = new Color(1f, 0.45f, 0.72f, 0.95f);
     [SerializeField] private float startWidth = 0.16f;
     [SerializeField] private float endWidth = 0.08f;
     [SerializeField] private int sortingOrder = 4;
@@ -30,8 +30,8 @@ public class SlimeWhipVisual : MonoBehaviour
                 lineRenderer.material = new Material(spriteShader);
         }
 
-        lineRenderer.startColor = whipColor;
-        lineRenderer.endColor = whipColor;
+        lineRenderer.startColor = grappleColor;
+        lineRenderer.endColor = grappleColor;
         lineRenderer.enabled = false;
     }
 
