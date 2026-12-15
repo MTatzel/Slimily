@@ -101,4 +101,21 @@ public class SlimeData : ScriptableObject
     [Range(0f, 0.4f)] public float jumpStretchAmount = 0.16f;
     [Range(0f, 0.4f)] public float landSquashAmount = 0.18f;
     public float squashRecoverySpeed = 12f;
+    [Header("Schleim-Peitsche (Angriff & Greifhaken)")]
+    public LayerMask enemyLayer;
+    public float whipRange = 5.5f;
+    public float whipCastRadius = 0.22f;
+    public float whipExtendSpeed = 42f;
+    public float whipRetractSpeed = 48f;
+    public float whipPullSpeed = 22f;
+    public float whipEnemyPullSpeed = 26f;
+    public float whipCooldown = 0.22f;
+    public int whipDamage = 1;
+    public float whipReboundBackSpeed = 8.5f;
+    public float whipReboundUpVelocity = 11.5f;
+    public float whipHitstopDuration = 0.055f;
+    public float whipMaxPullDuration = 0.45f;
+    public float whipPostHitInvincibility = 0.25f;
+    public float whipEnemyAssistRadius = 0.75f;
+    public float whipPogoUpVelocity = 14.5f;
 }

@@ -38,7 +38,7 @@ MonoBehaviour:
   dashCooldown: 0.14
   maxAirDashes: 1
   downDashSuperJumpVelocity: 17.5
-  wallBounceHorizontalSpeed: 11.5
+  wallBounceHorizontalSpeed: 15
   wallBounceVerticalSpeed: 13.5
   ceilingBounceSpeed: 10
   minFloorBounceImpactSpeed: 11
@@ -76,3 +76,21 @@ MonoBehaviour:
   jumpStretchAmount: 0.16
   landSquashAmount: 0.18
   squashRecoverySpeed: 12
+  enemyLayer:
+    serializedVersion: 2
+    m_Bits: 512
+  whipRange: 4
+  whipCastRadius: 0.22
+  whipExtendSpeed: 42
+  whipRetractSpeed: 48
+  whipPullSpeed: 22
+  whipEnemyPullSpeed: 26
+  whipCooldown: 0.22
+  whipDamage: 1
+  whipReboundBackSpeed: 7
+  whipReboundUpVelocity: 10
+  whipHitstopDuration: 0.055
+  whipMaxPullDuration: 0.45
+  whipPostHitInvincibility: 0.25
+  whipEnemyAssistRadius: 0.75
+  whipPogoUpVelocity: 14.5

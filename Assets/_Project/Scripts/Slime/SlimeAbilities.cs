@@ -9,6 +9,7 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
+    public bool canWhip = true;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
@@ -17,10 +18,12 @@ public class SlimeAbilities : MonoBehaviour
     public float RemainingFloatTime { get; private set; }
     public float DashCooldownTimer { get; private set; }
     public float BallModeSwitchCooldownTimer { get; private set; }
+    public float WhipCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
     public bool IsBalloonFloating { get; set; }
+    public bool IsWhipBallVisual { get; set; }
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -39,6 +42,9 @@ public class SlimeAbilities : MonoBehaviour
 
         if (BallModeSwitchCooldownTimer > 0f)
             BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
+
+        if (WhipCooldownTimer > 0f)
+            WhipCooldownTimer = Mathf.Max(0f, WhipCooldownTimer - deltaTime);
     }
 
     /// <summary>
@@ -152,5 +158,13 @@ public class SlimeAbilities : MonoBehaviour
         RemainingFloatTime = Mathf.Max(0f, RemainingFloatTime - deltaTime);
         if (RemainingFloatTime <= 0f)
             IsBalloonFloating = false;
+    }
+
+    // --- Schleim-Peitsche ---
+    public bool CanUseWhip() => canWhip && WhipCooldownTimer <= 0f;
+
+    public void ConsumeWhip()
+    {
+        WhipCooldownTimer = (data != null && data.whipCooldown >= 0f) ? data.whipCooldown : 0.22f;
     }
 }

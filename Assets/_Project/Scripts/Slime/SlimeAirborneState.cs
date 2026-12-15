@@ -3,19 +3,26 @@ using UnityEngine;
 public class SlimeAirborneState : SlimeState
 {
     private bool jumpCutApplied = false;
+    private bool isPogoRise = false;
 
     public SlimeAirborneState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
         : base(controller, stateMachine, data) { }
 
+    public void SkipNextJumpCut()
+    {
+        isPogoRise = true;
+    }
+
     public override void Enter()
     {
-        jumpCutApplied = false;
+        jumpCutApplied = isPogoRise;
         Abilities.IsBalloonFloating = false;
     }
 
     public override void Exit()
     {
         Abilities.IsBalloonFloating = false;
+        isPogoRise = false;
     }
 
     public override void FrameUpdate()
@@ -31,7 +38,15 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 2. Coyote-Time-Sprung
+        // 2. Schleim-Peitsche in der Luft
+        if (Input.HasBufferedAttack && Abilities.CanUseWhip())
+        {
+            Input.ConsumeAttackBuffer();
+            stateMachine.ChangeState(controller.WhipState);
+            return;
+        }
+
+        // 3. Coyote-Time-Sprung
         if (Input.HasBufferedJump && controller.HasCoyoteTime)
         {
             controller.ConsumeJumpBuffer();
@@ -39,7 +54,7 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 3. Doppelsprung (im Flummi-Modus gesperrt)
+        // 4. Doppelsprung (im Flummi-Modus gesperrt)
         if (Input.HasBufferedJump && Abilities.CanUseDoubleJump())
         {
             controller.ConsumeJumpBuffer();
@@ -49,7 +64,7 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 4. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
+        // 5. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
         if (!jumpCutApplied && !Input.JumpHeld && Motor.Velocity.y > data.jumpVelocity * 0.5f)
         {
             float cutMultiplier = (data != null && data.jumpCutMultiplier > 0.5f) ? data.jumpCutMultiplier : 0.85f;
@@ -68,6 +83,7 @@ public class SlimeAirborneState : SlimeState
         float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
+        isPogoRise = false;
         Abilities.IsBalloonFloating = false;
     }
 
@@ -94,10 +110,13 @@ public class SlimeAirborneState : SlimeState
         {
             Abilities.IsBalloonFloating = false;
 
+            if (Motor.Velocity.y <= 0f)
+                isPogoRise = false;
+
             float gravMult = 1f;
-            if (Motor.Velocity.y > 0f && !Input.JumpHeld)
+            if (Motor.Velocity.y > 0f && !Input.JumpHeld && !isPogoRise)
                 gravMult = (data != null && data.lowJumpGravityMultiplier > 1f) ? data.lowJumpGravityMultiplier : 1.75f;
-            else if (isNearApex && Input.JumpHeld && data != null && data.apexGravityMultiplier > 0.1f)
+            else if (isNearApex && (Input.JumpHeld || isPogoRise) && data != null && data.apexGravityMultiplier > 0.1f)
                 gravMult = data.apexGravityMultiplier;
 
             Vector2 vel = Motor.Velocity;
