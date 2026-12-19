@@ -79,18 +79,35 @@ MonoBehaviour:
   enemyLayer:
     serializedVersion: 2
     m_Bits: 512
-  whipRange: 4
-  whipCastRadius: 0.22
-  whipExtendSpeed: 42
-  whipRetractSpeed: 48
-  whipPullSpeed: 22
-  whipEnemyPullSpeed: 26
-  whipCooldown: 0.22
-  whipDamage: 1
-  whipReboundBackSpeed: 7
-  whipReboundUpVelocity: 10
-  whipHitstopDuration: 0.055
-  whipMaxPullDuration: 0.45
-  whipPostHitInvincibility: 0.25
-  whipEnemyAssistRadius: 0.75
-  whipPogoUpVelocity: 14.5
+  grappleLayer:
+    serializedVersion: 2
+    m_Bits: 0
+  grappleRange: 5.5
+  grappleCastRadius: 0.22
+  grappleExtendSpeed: 42
+  grappleRetractSpeed: 48
+  grapplePullSpeed: 22
+  grappleCooldown: 0.22
+  grappleMaxPullDuration: 0.45
+  blobSpeed: 18
+  blobGravity: 0
+  blobRadius: 0.18
+  blobCooldown: 0.2
+  blobMaxLifetime: 6
+  blobColor: {r: 0.45, g: 1, b: 0.72, a: 1}
+  blobDamage: 1
+  blobEnemyBounceBackSpeed: 6.5
+  blobEnemyBounceUpVelocity: 9.5
+  blobEnemyPogoUpVelocity: 12.5
+  blobHitInvincibility: 0.3
+  blobShrinkScaleMultiplier: 0.8
+  ramAttackSpeed: 16.5
+  ramAttackDuration: 0.13
+  ramAttackEndSpeed: 4.5
+  ramAttackCooldown: 0.22
+  ramAttackDamage: 1
+  ramEnemyBounceBackSpeed: 5
+  ramEnemyBounceUpVelocity: 11.5
+  ramEnemyPogoUpVelocity: 13.5
+  ramWallBounceSpeed: 8
+  ramPostHitInvincibility: 0.25

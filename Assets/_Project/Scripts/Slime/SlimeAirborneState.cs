@@ -3,9 +3,15 @@ using UnityEngine;
 public class SlimeAirborneState : SlimeState
 {
     private bool jumpCutApplied = false;
+    private float reboundControlLockTimer = 0f;
 
     public SlimeAirborneState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
         : base(controller, stateMachine, data) { }
+
+    public void ApplyReboundControlLock(float duration = 0.16f)
+    {
+        reboundControlLockTimer = Mathf.Max(reboundControlLockTimer, duration);
+    }
 
     public override void Enter()
     {
@@ -16,6 +22,7 @@ public class SlimeAirborneState : SlimeState
     public override void Exit()
     {
         Abilities.IsBalloonFloating = false;
+        reboundControlLockTimer = 0f;
     }
 
     public override void FrameUpdate()
@@ -68,11 +75,15 @@ public class SlimeAirborneState : SlimeState
         float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
+        reboundControlLockTimer = 0f;
         Abilities.IsBalloonFloating = false;
     }
 
     public override void PhysicsUpdate()
     {
+        if (reboundControlLockTimer > 0f)
+            reboundControlLockTimer = Mathf.Max(0f, reboundControlLockTimer - Time.fixedDeltaTime);
+
         float apexThreshold = (data != null && data.apexVelocityThreshold > 0.1f) ? data.apexVelocityThreshold : 2.5f;
         bool isNearApex = Mathf.Abs(Motor.Velocity.y) <= apexThreshold;
 
@@ -119,6 +130,9 @@ public class SlimeAirborneState : SlimeState
             ? data.apexAirAccelerationMultiplier
             : 1f;
 
-        ApplyHorizontalMovement(baseAirAccel * airBoost, baseAirDecel, data.moveSpeed);
+        // Kurz nach einem Ramm-Rückprall stark reduzierte Gegensteuerung
+        float controlMult = reboundControlLockTimer > 0f ? 0.18f : 1f;
+
+        ApplyHorizontalMovement(baseAirAccel * airBoost * controlMult, baseAirDecel * controlMult, data.moveSpeed);
     }
 }

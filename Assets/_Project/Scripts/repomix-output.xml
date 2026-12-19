@@ -47,12 +47,20 @@ Slime/
   SlimeAbilities.cs.meta
   SlimeAirborneState.cs
   SlimeAirborneState.cs.meta
+  SlimeBlobController.cs
+  SlimeBlobController.cs.meta
+  SlimeBlobProjectile.cs
+  SlimeBlobProjectile.cs.meta
   SlimeController.cs
   SlimeController.cs.meta
   SlimeDashState.cs
   SlimeDashState.cs.meta
   SlimeData.cs
   SlimeData.cs.meta
+  SlimeGrappleState.cs
+  SlimeGrappleState.cs.meta
+  SlimeGrappleVisual.cs
+  SlimeGrappleVisual.cs.meta
   SlimeGroundedState.cs
   SlimeGroundedState.cs.meta
   SlimeInput.cs
@@ -61,16 +69,20 @@ Slime/
   SlimeMeshDeformer.cs.meta
   SlimeMotor.cs
   SlimeMotor.cs.meta
+  SlimeRamAttackState.cs
+  SlimeRamAttackState.cs.meta
+  SlimeSlashVisual.cs
+  SlimeSlashVisual.cs.meta
   SlimeState.cs
   SlimeState.cs.meta
   SlimeStateMachine.cs
   SlimeStateMachine.cs.meta
   SlimeVisuals.cs
   SlimeVisuals.cs.meta
-  SlimeWhipState.cs
-  SlimeWhipState.cs.meta
-  SlimeWhipVisual.cs
-  SlimeWhipVisual.cs.meta
+  SlimeWhipAttack.cs
+  SlimeWhipAttack.cs.meta
+  SlimeWhipAttackVisual.cs
+  SlimeWhipAttackVisual.cs.meta
   TestEnemy.cs
   TestEnemy.cs.meta
 repomix-output.xml.meta
@@ -106,21 +118,28 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
-    public bool canWhip = true;
+    public bool canWhipAttack = true;
+    public bool canRamAttack = true;
+    public bool canBlob = true;
+    public bool canGrapple = false;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
     public int RemainingAirDashes { get; private set; }
     public int RemainingBounceChains { get; private set; }
+    public int RemainingAirBlobs { get; private set; }
     public float RemainingFloatTime { get; private set; }
     public float DashCooldownTimer { get; private set; }
     public float BallModeSwitchCooldownTimer { get; private set; }
-    public float WhipCooldownTimer { get; private set; }
+    public float WhipAttackCooldownTimer { get; private set; }
+    public float RamAttackCooldownTimer { get; private set; }
+    public float BlobCooldownTimer { get; private set; }
+    public float GrappleCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
     public bool IsBalloonFloating { get; set; }
-    public bool IsWhipBallVisual { get; set; }
+    public bool IsRamAttacking { get; set; }
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -140,13 +159,19 @@ public class SlimeAbilities : MonoBehaviour
         if (BallModeSwitchCooldownTimer > 0f)
             BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
 
-        if (WhipCooldownTimer > 0f)
-            WhipCooldownTimer = Mathf.Max(0f, WhipCooldownTimer - deltaTime);
+        if (WhipAttackCooldownTimer > 0f)
+            WhipAttackCooldownTimer = Mathf.Max(0f, WhipAttackCooldownTimer - deltaTime);
+
+        if (RamAttackCooldownTimer > 0f)
+            RamAttackCooldownTimer = Mathf.Max(0f, RamAttackCooldownTimer - deltaTime);
+
+        if (BlobCooldownTimer > 0f)
+            BlobCooldownTimer = Mathf.Max(0f, BlobCooldownTimer - deltaTime);
+
+        if (GrappleCooldownTimer > 0f)
+            GrappleCooldownTimer = Mathf.Max(0f, GrappleCooldownTimer - deltaTime);
     }
 
-    /// <summary>
-    /// Wechselt mit kurzem Cooldown zwischen Normal- und Kugel-Form.
-    /// </summary>
     public void UpdateBallMode(bool wantsBallMode)
     {
         bool targetState = canBallMode && wantsBallMode;
@@ -163,9 +188,6 @@ public class SlimeAbilities : MonoBehaviour
             IsBalloonFloating = false;
     }
 
-    /// <summary>
-    /// Während eines Dashes direktes Reagieren auf R2 (gedrückt = Flummi, losgelassen = Weich).
-    /// </summary>
     public void SyncBallModeDuringDash(bool wantsBallMode)
     {
         IsBallMode = canBallMode && wantsBallMode;
@@ -187,21 +209,30 @@ public class SlimeAbilities : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Modell A: In der Kugel-Form klebt der Slime nie an Wänden oder Decken – er rollt nur auf normalem Boden.
-    /// </summary>
     public bool CanAttachToSurface(Vector2 surfaceNormal)
     {
         if (IsBallMode)
             return surfaceNormal.y > 0.5f;
 
-        if (surfaceNormal.y > 0.5f) return true;                     // Boden
-        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;  // Wand
-        if (surfaceNormal.y < -0.5f) return canCeilingClimb;         // Decke
+        if (surfaceNormal.y > 0.5f) return true;
+        if (Mathf.Abs(surfaceNormal.x) > 0.5f) return canWallClimb;
+        if (surfaceNormal.y < -0.5f) return canCeilingClimb;
         return true;
     }
 
     public void ResetAllCharges()
+    {
+        ResetMovementCharges();
+        RemainingAirBlobs = 1;
+    }
+
+    public void RefreshChargesAfterBlobSwap()
+    {
+        ResetMovementCharges();
+        RemainingAirBlobs = 0;
+    }
+
+    private void ResetMovementCharges()
     {
         int maxJumps = (data != null) ? Mathf.Max(1, data.maxAirJumps) : 1;
         int maxDashes = (data != null) ? Mathf.Max(1, data.maxAirDashes) : 1;
@@ -215,7 +246,6 @@ public class SlimeAbilities : MonoBehaviour
         IsBalloonFloating = false;
     }
 
-    // --- Kugel-Form / Rollen ---
     public float GetCurrentMoveSpeed()
     {
         if (data == null) return 7.5f;
@@ -243,11 +273,11 @@ public class SlimeAbilities : MonoBehaviour
         }
     }
 
-    // --- Doppelsprung (im Flummi-Modus gesperrt) ---
+    // --- Doppelsprung ---
     public bool CanUseDoubleJump() => canDoubleJump && !IsBallMode && RemainingAirJumps > 0;
     public void ConsumeDoubleJump() => RemainingAirJumps = Mathf.Max(0, RemainingAirJumps - 1);
 
-    // --- Ballon-Schweben (im Flummi-Modus gesperrt) ---
+    // --- Ballon-Schweben ---
     public bool CanUseBalloonFloat() => canBalloonFloat && !IsBallMode && RemainingFloatTime > 0f;
 
     public void ConsumeFloatTime(float deltaTime)
@@ -257,12 +287,38 @@ public class SlimeAbilities : MonoBehaviour
             IsBalloonFloating = false;
     }
 
-    // --- Schleim-Peitsche ---
-    public bool CanUseWhip() => canWhip && WhipCooldownTimer <= 0f;
+    // --- Peitsche (Normal-Angriff) ---
+    public bool CanUseWhipAttack() => canWhipAttack && WhipAttackCooldownTimer <= 0f;
 
-    public void ConsumeWhip()
+    public void ConsumeWhipAttack()
     {
-        WhipCooldownTimer = (data != null && data.whipCooldown >= 0f) ? data.whipCooldown : 0.22f;
+        WhipAttackCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.24f;
+    }
+
+    // --- Flummi-Ramm-Angriff ---
+    public bool CanUseRamAttack() => canRamAttack && RamAttackCooldownTimer <= 0f;
+
+    public void ConsumeRamAttack()
+    {
+        RamAttackCooldownTimer = (data != null && data.ramAttackCooldown >= 0f) ? data.ramAttackCooldown : 0.22f;
+    }
+
+    // --- Schleim-Blob ---
+    public bool CanUseBlob(bool isGrounded) => canBlob && BlobCooldownTimer <= 0f && (isGrounded || RemainingAirBlobs > 0);
+
+    public void ConsumeBlobShot(bool isGrounded)
+    {
+        BlobCooldownTimer = (data != null && data.blobCooldown >= 0f) ? data.blobCooldown : 0.2f;
+        if (!isGrounded)
+            RemainingAirBlobs = Mathf.Max(0, RemainingAirBlobs - 1);
+    }
+
+    // --- Greifhaken (vorbereitet / inaktiv) ---
+    public bool CanUseGrapple() => canGrapple && GrappleCooldownTimer <= 0f;
+
+    public void ConsumeGrapple()
+    {
+        GrappleCooldownTimer = (data != null && data.grappleCooldown >= 0f) ? data.grappleCooldown : 0.22f;
     }
 }
 </file>
@@ -278,26 +334,26 @@ using UnityEngine;
 public class SlimeAirborneState : SlimeState
 {
     private bool jumpCutApplied = false;
-    private bool isPogoRise = false;
+    private float reboundControlLockTimer = 0f;
 
     public SlimeAirborneState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
         : base(controller, stateMachine, data) { }
 
-    public void SkipNextJumpCut()
+    public void ApplyReboundControlLock(float duration = 0.16f)
     {
-        isPogoRise = true;
+        reboundControlLockTimer = Mathf.Max(reboundControlLockTimer, duration);
     }
 
     public override void Enter()
     {
-        jumpCutApplied = isPogoRise;
+        jumpCutApplied = false;
         Abilities.IsBalloonFloating = false;
     }
 
     public override void Exit()
     {
         Abilities.IsBalloonFloating = false;
-        isPogoRise = false;
+        reboundControlLockTimer = 0f;
     }
 
     public override void FrameUpdate()
@@ -313,15 +369,7 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 2. Schleim-Peitsche in der Luft
-        if (Input.HasBufferedAttack && Abilities.CanUseWhip())
-        {
-            Input.ConsumeAttackBuffer();
-            stateMachine.ChangeState(controller.WhipState);
-            return;
-        }
-
-        // 3. Coyote-Time-Sprung
+        // 2. Coyote-Time-Sprung
         if (Input.HasBufferedJump && controller.HasCoyoteTime)
         {
             controller.ConsumeJumpBuffer();
@@ -329,7 +377,7 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 4. Doppelsprung (im Flummi-Modus gesperrt)
+        // 3. Doppelsprung (im Flummi-Modus gesperrt)
         if (Input.HasBufferedJump && Abilities.CanUseDoubleJump())
         {
             controller.ConsumeJumpBuffer();
@@ -339,7 +387,7 @@ public class SlimeAirborneState : SlimeState
             return;
         }
 
-        // 5. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
+        // 4. Sanfte Dämpfung bei frühem Loslassen der Sprungtaste
         if (!jumpCutApplied && !Input.JumpHeld && Motor.Velocity.y > data.jumpVelocity * 0.5f)
         {
             float cutMultiplier = (data != null && data.jumpCutMultiplier > 0.5f) ? data.jumpCutMultiplier : 0.85f;
@@ -358,12 +406,15 @@ public class SlimeAirborneState : SlimeState
         float moveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * data.moveSpeed : Motor.Velocity.x;
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
-        isPogoRise = false;
+        reboundControlLockTimer = 0f;
         Abilities.IsBalloonFloating = false;
     }
 
     public override void PhysicsUpdate()
     {
+        if (reboundControlLockTimer > 0f)
+            reboundControlLockTimer = Mathf.Max(0f, reboundControlLockTimer - Time.fixedDeltaTime);
+
         float apexThreshold = (data != null && data.apexVelocityThreshold > 0.1f) ? data.apexVelocityThreshold : 2.5f;
         bool isNearApex = Mathf.Abs(Motor.Velocity.y) <= apexThreshold;
 
@@ -385,13 +436,10 @@ public class SlimeAirborneState : SlimeState
         {
             Abilities.IsBalloonFloating = false;
 
-            if (Motor.Velocity.y <= 0f)
-                isPogoRise = false;
-
             float gravMult = 1f;
-            if (Motor.Velocity.y > 0f && !Input.JumpHeld && !isPogoRise)
+            if (Motor.Velocity.y > 0f && !Input.JumpHeld)
                 gravMult = (data != null && data.lowJumpGravityMultiplier > 1f) ? data.lowJumpGravityMultiplier : 1.75f;
-            else if (isNearApex && (Input.JumpHeld || isPogoRise) && data != null && data.apexGravityMultiplier > 0.1f)
+            else if (isNearApex && Input.JumpHeld && data != null && data.apexGravityMultiplier > 0.1f)
                 gravMult = data.apexGravityMultiplier;
 
             Vector2 vel = Motor.Velocity;
@@ -413,7 +461,10 @@ public class SlimeAirborneState : SlimeState
             ? data.apexAirAccelerationMultiplier
             : 1f;
 
-        ApplyHorizontalMovement(baseAirAccel * airBoost, baseAirDecel, data.moveSpeed);
+        // Kurz nach einem Ramm-Rückprall stark reduzierte Gegensteuerung
+        float controlMult = reboundControlLockTimer > 0f ? 0.18f : 1f;
+
+        ApplyHorizontalMovement(baseAirAccel * airBoost * controlMult, baseAirDecel * controlMult, data.moveSpeed);
     }
 }
 </file>
@@ -421,6 +472,390 @@ public class SlimeAirborneState : SlimeState
 <file path="Slime/SlimeAirborneState.cs.meta">
 fileFormatVersion: 2
 guid: 3ab9242b0408a4448b2dc93509b30d4f
+</file>
+
+<file path="Slime/SlimeBlobController.cs">
+using UnityEngine;
+
+public class SlimeBlobController : MonoBehaviour
+{
+    private SlimeController controller;
+    private SlimeData data;
+
+    public SlimeBlobProjectile ActiveBlob { get; private set; }
+    public bool HasActiveBlob => ActiveBlob != null;
+
+    public void Initialize(SlimeController slimeController, SlimeData slimeData)
+    {
+        controller = slimeController;
+        data = slimeData;
+    }
+
+    public void HandleInput()
+    {
+        if (controller == null) return;
+
+        // 1. Platz tauschen (Kreis/B, E, mittlere Maustaste)
+        if (controller.Input.HasBufferedSwap && HasActiveBlob)
+        {
+            controller.Input.ConsumeSwapBuffer();
+            ExecuteSwap();
+            return;
+        }
+
+        // 2. Blob schießen (L2/LT, Q)
+        if (controller.Input.HasBufferedBlob && controller.Abilities.CanUseBlob(controller.Motor.IsGrounded))
+        {
+            controller.Input.ConsumeBlobBuffer();
+            ShootBlob();
+        }
+    }
+
+    public void ClearActiveBlob()
+    {
+        if (ActiveBlob != null)
+        {
+            ActiveBlob.OnHitEnemy -= HandleBlobHitEnemy;
+            Destroy(ActiveBlob.gameObject);
+            ActiveBlob = null;
+        }
+    }
+
+    private void ShootBlob()
+    {
+        ClearActiveBlob();
+
+        Vector2 origin = GetOrigin();
+        Vector2 shootDir = Get8WayShootDirection();
+        float speed = (data != null && data.blobSpeed > 1f) ? data.blobSpeed : 18f;
+        float spawnOffset = 0.25f;
+
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        RaycastHit2D immediateWall = Physics2D.Raycast(origin, shootDir, spawnOffset, solidMask);
+        Vector2 spawnPos = immediateWall.collider != null
+            ? origin + shootDir * Mathf.Max(0.02f, immediateWall.distance - 0.05f)
+            : origin + shootDir * spawnOffset;
+
+        GameObject blobObj = new GameObject("SlimeBlob");
+        ActiveBlob = blobObj.AddComponent<SlimeBlobProjectile>();
+        ActiveBlob.OnHitEnemy += HandleBlobHitEnemy;
+        ActiveBlob.Initialize(spawnPos, shootDir * speed, data, controller.gameObject);
+
+        controller.Abilities.ConsumeBlobShot(controller.Motor.IsGrounded);
+        controller.Visuals.ApplySquashAndStretch(1.22f, 0.82f);
+    }
+
+    private void ExecuteSwap()
+    {
+        if (ActiveBlob == null) return;
+
+        SlimeBlobProjectile blob = ActiveBlob;
+        ActiveBlob = null;
+        blob.OnHitEnemy -= HandleBlobHitEnemy;
+
+        bool attachOnArrival = false;
+        Vector2 snappedNormal = Vector2.up;
+        Vector2 targetCenter = blob.Position;
+        Vector2 inheritedVelocity = blob.IsStuck ? Vector2.zero : blob.Velocity;
+
+        if (blob.IsStuck)
+        {
+            snappedNormal = controller.Motor.SnapToCardinal(blob.StuckNormal);
+            float extent = controller.Motor.GetColliderExtent(-snappedNormal);
+            float skin = data != null ? data.skinWidth : 0.015f;
+            targetCenter = blob.StuckPoint + snappedNormal * (extent + skin);
+
+            bool isNonSticky = controller.Motor.IsNonStickyCollider(blob.StuckCollider);
+            attachOnArrival = !isNonSticky && controller.Abilities.CanAttachToSurface(snappedNormal);
+        }
+
+        Destroy(blob.gameObject);
+
+        if (attachOnArrival)
+        {
+            controller.Motor.TeleportTo(targetCenter, true, snappedNormal);
+            controller.Motor.Velocity = Vector2.zero;
+            controller.Visuals.ApplySquashAndStretch(1.28f, 0.76f);
+            controller.StateMachine.ChangeState(controller.GroundedState);
+        }
+        else
+        {
+            controller.Motor.TeleportTo(targetCenter, false);
+            controller.Motor.Velocity = inheritedVelocity;
+            controller.Abilities.RefreshChargesAfterBlobSwap();
+            controller.Visuals.ApplySquashAndStretch(0.78f, 1.25f);
+            controller.StateMachine.ChangeState(controller.AirborneState);
+        }
+    }
+
+    private void HandleBlobHitEnemy(SlimeBlobProjectile blob, Collider2D enemyCollider, Vector2 hitPoint, Vector2 travelDir)
+    {
+        if (blob != ActiveBlob) return;
+
+        ActiveBlob = null;
+        blob.OnHitEnemy -= HandleBlobHitEnemy;
+
+        int damage = (data != null && data.blobDamage > 0) ? data.blobDamage : 1;
+        IDamageable damageable = enemyCollider != null ? enemyCollider.GetComponentInParent<IDamageable>() : null;
+        damageable?.TakeDamage(damage, travelDir);
+
+        Vector2 enemyCenter = enemyCollider != null ? (Vector2)enemyCollider.bounds.center : hitPoint;
+        Vector2 awayDir = hitPoint - enemyCenter;
+        awayDir = awayDir.sqrMagnitude > 0.001f ? awayDir.normalized : -travelDir.normalized;
+
+        float slimeExtent = controller.Motor.GetColliderExtent(awayDir);
+        Vector2 targetPos = hitPoint + awayDir * (slimeExtent + 0.08f);
+
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        RaycastHit2D wallBlock = Physics2D.Linecast(hitPoint, targetPos, solidMask);
+        if (wallBlock.collider != null)
+            targetPos = wallBlock.point + wallBlock.normal * (slimeExtent + 0.02f);
+
+        float backSpeed = (data != null && data.blobEnemyBounceBackSpeed > 0f) ? data.blobEnemyBounceBackSpeed : 6.5f;
+        float upVel = (data != null && data.blobEnemyBounceUpVelocity > 0f) ? data.blobEnemyBounceUpVelocity : 9.5f;
+        float pogoVel = (data != null && data.blobEnemyPogoUpVelocity > 0f) ? data.blobEnemyPogoUpVelocity : 12.5f;
+
+        Vector2 bounceVel;
+        if (travelDir.y < -0.55f)
+        {
+            float moveX = controller.Input.MoveInput.x * (data != null ? data.moveSpeed * 0.6f : 4.5f);
+            bounceVel = new Vector2(moveX, pogoVel);
+        }
+        else if (travelDir.y > 0.55f)
+        {
+            float moveX = controller.Input.MoveInput.x * (data != null ? data.moveSpeed * 0.5f : 3.5f);
+            bounceVel = new Vector2(moveX, -upVel * 0.35f);
+        }
+        else
+        {
+            float pushSign = Mathf.Abs(travelDir.x) > 0.1f ? -Mathf.Sign(travelDir.x) : Mathf.Sign(awayDir.x);
+            if (Mathf.Abs(pushSign) < 0.1f) pushSign = -1f;
+            bounceVel = new Vector2(pushSign * backSpeed, upVel);
+        }
+
+        float invincibility = (data != null && data.blobHitInvincibility > 0f) ? data.blobHitInvincibility : 0.3f;
+        controller.GrantAttackInvincibility(invincibility);
+
+        controller.Motor.TeleportTo(targetPos, false);
+        controller.Motor.Velocity = bounceVel;
+        controller.Abilities.RefreshChargesAfterBlobSwap();
+
+        controller.Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+        controller.StateMachine.ChangeState(controller.AirborneState);
+    }
+
+    private Vector2 Get8WayShootDirection()
+    {
+        Vector2 rawAim = controller.Input.RawAimInput;
+        Vector2 source = rawAim.sqrMagnitude > 0.04f
+            ? rawAim
+            : controller.Abilities.LastFacingDirection;
+
+        if (source.sqrMagnitude < 0.01f)
+            source = Vector2.right;
+
+        float angle = Mathf.Atan2(source.y, source.x) * Mathf.Rad2Deg;
+        float snappedAngle = Mathf.Round(angle / 45f) * 45f;
+        float rad = snappedAngle * Mathf.Deg2Rad;
+        Vector2 dir = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad)).normalized;
+
+        if (controller.Motor.IsGrounded && Vector2.Dot(dir, controller.Motor.EffectiveSurfaceNormal) < -0.5f)
+        {
+            Vector2 n = controller.Motor.SnapToCardinal(controller.Motor.EffectiveSurfaceNormal);
+            if (Mathf.Abs(n.y) > 0.5f)
+                dir = new Vector2(controller.Abilities.LastFacingDirection.x >= 0f ? 1f : -1f, 0f);
+            else
+                dir = new Vector2(0f, controller.Abilities.LastFacingDirection.y >= 0f ? 1f : -1f);
+        }
+
+        return dir;
+    }
+
+    private Vector2 GetOrigin()
+    {
+        return (Vector2)controller.transform.position
+             + (controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero);
+    }
+}
+</file>
+
+<file path="Slime/SlimeBlobController.cs.meta">
+fileFormatVersion: 2
+guid: 07e4fda24ff59914f99453ca4e5b4fb3
+</file>
+
+<file path="Slime/SlimeBlobProjectile.cs">
+using System;
+using UnityEngine;
+
+public class SlimeBlobProjectile : MonoBehaviour
+{
+    public Vector2 Velocity { get; private set; }
+    public bool IsStuck { get; private set; }
+    public Vector2 StuckPoint { get; private set; }
+    public Vector2 StuckNormal { get; private set; }
+    public Collider2D StuckCollider { get; private set; }
+    public Vector2 Position => transform.position;
+
+    public event Action<SlimeBlobProjectile, Collider2D, Vector2, Vector2> OnHitEnemy;
+
+    private float radius;
+    private float gravity;
+    private float lifetimeTimer;
+    private LayerMask groundMask;
+    private LayerMask nonStickyMask;
+    private LayerMask enemyMask;
+    private LayerMask solidMask;
+    private LayerMask combinedMask;
+    private GameObject owner;
+    private bool hasHitEnemy;
+
+    private static Sprite cachedCircleSprite;
+
+    public void Initialize(
+        Vector2 startPos,
+        Vector2 initialVelocity,
+        SlimeData data,
+        GameObject ownerObject)
+    {
+        owner = ownerObject;
+        transform.position = new Vector3(startPos.x, startPos.y, 0f);
+        Velocity = initialVelocity;
+
+        radius = (data != null && data.blobRadius > 0.05f) ? data.blobRadius : 0.18f;
+        gravity = data != null ? data.blobGravity : 0f;
+        lifetimeTimer = (data != null && data.blobMaxLifetime > 0.5f) ? data.blobMaxLifetime : 6f;
+
+        groundMask = data != null ? data.groundLayer : Physics2D.AllLayers;
+        nonStickyMask = data != null ? data.nonStickyLayer : 0;
+        enemyMask = data != null ? data.enemyLayer : 0;
+        solidMask = groundMask | nonStickyMask;
+        combinedMask = solidMask | enemyMask;
+
+        SetupPrototypeVisual(data);
+    }
+
+    private void SetupPrototypeVisual(SlimeData data)
+    {
+        var sr = gameObject.AddComponent<SpriteRenderer>();
+        sr.sprite = GetOrCreateCircleSprite();
+        sr.color = data != null ? data.blobColor : new Color(0.45f, 1f, 0.72f, 1f);
+        sr.sortingOrder = 6;
+
+        float diameter = radius * 2f;
+        transform.localScale = new Vector3(diameter, diameter, 1f);
+    }
+
+    private void Update()
+    {
+        lifetimeTimer -= Time.deltaTime;
+        if (lifetimeTimer <= 0f)
+            Destroy(gameObject);
+    }
+
+    private void FixedUpdate()
+    {
+        if (IsStuck || hasHitEnemy) return;
+
+        if (Mathf.Abs(gravity) > 0.01f)
+            Velocity += Vector2.up * (gravity * Time.fixedDeltaTime);
+
+        Vector2 step = Velocity * Time.fixedDeltaTime;
+        float dist = step.magnitude;
+        if (dist <= 0.0001f) return;
+
+        Vector2 currentPos = transform.position;
+        Vector2 dir = step / dist;
+
+        RaycastHit2D[] hits = Physics2D.CircleCastAll(currentPos, radius, dir, dist, combinedMask);
+        RaycastHit2D closestHit = default;
+        float bestDist = float.MaxValue;
+        bool foundHit = false;
+
+        foreach (var hit in hits)
+        {
+            if (hit.collider == null || hit.collider.gameObject == owner)
+                continue;
+
+            if (hit.distance < bestDist)
+            {
+                bestDist = hit.distance;
+                closestHit = hit;
+                foundHit = true;
+            }
+        }
+
+        if (!foundHit)
+        {
+            transform.position = new Vector3(currentPos.x + step.x, currentPos.y + step.y, 0f);
+            return;
+        }
+
+        bool isEnemy = enemyMask.value != 0 && ((1 << closestHit.collider.gameObject.layer) & enemyMask.value) != 0;
+        if (isEnemy)
+        {
+            hasHitEnemy = true;
+            Vector2 hitPoint = closestHit.distance > 0.001f
+                ? closestHit.point
+                : closestHit.collider.ClosestPoint(currentPos);
+
+            OnHitEnemy?.Invoke(this, closestHit.collider, hitPoint, dir);
+            Destroy(gameObject);
+            return;
+        }
+
+        bool isNonSticky = nonStickyMask.value != 0 && ((1 << closestHit.collider.gameObject.layer) & nonStickyMask.value) != 0;
+
+        if (isNonSticky)
+        {
+            Vector2 bouncePos = currentPos + dir * Mathf.Max(0f, closestHit.distance - 0.01f);
+            transform.position = new Vector3(bouncePos.x, bouncePos.y, 0f);
+            Velocity = Vector2.Reflect(Velocity, closestHit.normal) * 0.85f;
+        }
+        else
+        {
+            IsStuck = true;
+            StuckPoint = closestHit.point;
+            StuckNormal = closestHit.normal.normalized;
+            StuckCollider = closestHit.collider;
+            Velocity = Vector2.zero;
+
+            Vector2 stickPos = StuckPoint + StuckNormal * (radius * 0.8f);
+            transform.position = new Vector3(stickPos.x, stickPos.y, 0f);
+        }
+    }
+
+    private static Sprite GetOrCreateCircleSprite()
+    {
+        if (cachedCircleSprite != null) return cachedCircleSprite;
+
+        const int size = 32;
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+
+        Vector2 center = new Vector2((size - 1) * 0.5f, (size - 1) * 0.5f);
+        float maxR = size * 0.5f - 1f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float d = Vector2.Distance(new Vector2(x, y), center);
+                float alpha = Mathf.Clamp01((maxR - d) * 1.5f);
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+            }
+        }
+
+        tex.Apply();
+        cachedCircleSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+        return cachedCircleSprite;
+    }
+}
+</file>
+
+<file path="Slime/SlimeBlobProjectile.cs.meta">
+fileFormatVersion: 2
+guid: fbe5e554e683475479f06e4c3eeeae65
 </file>
 
 <file path="Slime/SlimeController.cs">
@@ -443,23 +878,26 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
-    public SlimeWhipVisual WhipVisual { get; private set; }
+    public SlimeWhipAttack WhipAttack { get; private set; }
+    public SlimeSlashVisual SlashVisual { get; private set; }
+    public SlimeBlobController BlobController { get; private set; }
+    public SlimeGrappleVisual GrappleVisual { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
-    public SlimeWhipState WhipState { get; private set; }
+    public SlimeRamAttackState RamAttackState { get; private set; }
+    public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
-    public bool IsInvincible => invincibilityTimer > 0f || isAttackInvincible || postAttackInvincibilityTimer > 0f;
+    public bool IsInvincible => invincibilityTimer > 0f || attackInvincibilityTimer > 0f;
 
     public event Action OnDamaged;
 
     private float coyoteTimer;
     private float invincibilityTimer;
-    private bool isAttackInvincible;
-    private float postAttackInvincibilityTimer;
+    private float attackInvincibilityTimer;
 
     private void Awake()
     {
@@ -467,18 +905,24 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
-        WhipVisual = GetComponent<SlimeWhipVisual>() ?? gameObject.AddComponent<SlimeWhipVisual>();
+        WhipAttack = GetComponent<SlimeWhipAttack>() ?? gameObject.AddComponent<SlimeWhipAttack>();
+        SlashVisual = GetComponent<SlimeSlashVisual>() ?? gameObject.AddComponent<SlimeSlashVisual>();
+        BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
+        GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
+        WhipAttack.Initialize(this, data);
+        BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
-        WhipState = new SlimeWhipState(this, StateMachine, data);
+        RamAttackState = new SlimeRamAttackState(this, StateMachine, data);
+        GrappleState = new SlimeGrappleState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
         Motor.OnElasticBounce += HandleElasticBounce;
@@ -504,6 +948,8 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
+        if (WhipAttack != null) WhipAttack.Cancel();
+        if (BlobController != null) BlobController.ClearActiveBlob();
     }
 
     private void Update()
@@ -520,18 +966,43 @@ public class SlimeController : MonoBehaviour
         if (invincibilityTimer > 0f)
             invincibilityTimer -= Time.deltaTime;
 
-        if (postAttackInvincibilityTimer > 0f)
-            postAttackInvincibilityTimer -= Time.deltaTime;
+        if (attackInvincibilityTimer > 0f)
+            attackInvincibilityTimer -= Time.deltaTime;
+
+        if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
+        {
+            // 1. Halbkreis-Slash (Viereck / X) – blockiert Bewegung nicht
+            WhipAttack.HandleInput();
+
+            // 2. Flummi-Ramm-Angriff (R1 / RB)
+            if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
+            {
+                Input.ConsumeRamBuffer();
+                if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
+                {
+                    WhipAttack.Cancel();
+                    RamAttackState.Prepare(dir, keepGrounded);
+                    StateMachine.ChangeState(RamAttackState);
+                }
+            }
+            else
+            {
+                // 3. Blob (L2) & Platztausch (Kreis / B)
+                BlobController.HandleInput();
+            }
+        }
 
         StateMachine.Update();
-        Visuals.UpdateVisuals(invincibilityTimer);
+        WhipAttack.Tick(Time.deltaTime);
+        Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
     }
 
     private void FixedUpdate()
     {
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
-                              || (StateMachine.CurrentState == WhipState && !WhipState.IsPulling && WhipState.WasGroundedOnEnter);
+                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded)
+                              || (StateMachine.CurrentState == GrappleState && !GrappleState.IsPulling && GrappleState.WasGroundedOnEnter);
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
     }
 
@@ -550,7 +1021,6 @@ public class SlimeController : MonoBehaviour
 
         if (surfaceNormal.y > 0.5f)
         {
-            // Boden-Bounce (Super-Sprung bei Dash, sonst elastischer Rückprall)
             float bounceY = wasDashing
                 ? (data != null ? data.downDashSuperJumpVelocity : 17.5f)
                 : Mathf.Max(data.jumpVelocity * 0.9f, Mathf.Abs(impactVelocity.y) * data.floorBounceRestitution);
@@ -564,7 +1034,6 @@ public class SlimeController : MonoBehaviour
         }
         else if (Mathf.Abs(surfaceNormal.x) > 0.5f)
         {
-            // Wand-Ricochet
             float horizSpeed = (data != null && data.wallBounceHorizontalSpeed > 1f) ? data.wallBounceHorizontalSpeed : 11.5f;
             float vertSpeed = (data != null && data.wallBounceVerticalSpeed > 1f) ? data.wallBounceVerticalSpeed : 13.5f;
 
@@ -573,7 +1042,6 @@ public class SlimeController : MonoBehaviour
         }
         else
         {
-            // Decken-Bounce
             float ceilSpeed = (data != null && data.ceilingBounceSpeed > 1f) ? data.ceilingBounceSpeed : 10f;
             bounceVel = new Vector2(impactVelocity.x, -ceilSpeed);
             Visuals.ApplySquashAndStretch(1.32f, 0.72f);
@@ -589,11 +1057,9 @@ public class SlimeController : MonoBehaviour
         coyoteTimer = 0f;
     }
 
-    public void SetAttackInvincibility(bool active) => isAttackInvincible = active;
-
-    public void GrantPostAttackInvincibility(float duration)
+    public void GrantAttackInvincibility(float duration)
     {
-        postAttackInvincibilityTimer = Mathf.Max(postAttackInvincibilityTimer, duration);
+        attackInvincibilityTimer = Mathf.Max(attackInvincibilityTimer, duration);
     }
 
     public void TakeDamage()
@@ -840,29 +1306,353 @@ public class SlimeData : ScriptableObject
     [Range(0f, 0.4f)] public float jumpStretchAmount = 0.16f;
     [Range(0f, 0.4f)] public float landSquashAmount = 0.18f;
     public float squashRecoverySpeed = 12f;
-    [Header("Schleim-Peitsche (Angriff & Greifhaken)")]
+   [Header("Kampf & Gegner")]
     public LayerMask enemyLayer;
-    public float whipRange = 5.5f;
-    public float whipCastRadius = 0.22f;
-    public float whipExtendSpeed = 42f;
-    public float whipRetractSpeed = 48f;
-    public float whipPullSpeed = 22f;
-    public float whipEnemyPullSpeed = 26f;
-    public float whipCooldown = 0.22f;
-    public int whipDamage = 1;
-    public float whipReboundBackSpeed = 8.5f;
-    public float whipReboundUpVelocity = 11.5f;
-    public float whipHitstopDuration = 0.055f;
-    public float whipMaxPullDuration = 0.45f;
-    public float whipPostHitInvincibility = 0.25f;
-    public float whipEnemyAssistRadius = 0.75f;
-    public float whipPogoUpVelocity = 14.5f;
+
+    [Header("Greifhaken (vorbereitet / inaktiv)")]
+    [Tooltip("Layer für zukünftige Greifhaken-Objekte")]
+    public LayerMask grappleLayer;
+    public float grappleRange = 5.5f;
+    public float grappleCastRadius = 0.22f;
+    public float grappleExtendSpeed = 42f;
+    public float grappleRetractSpeed = 48f;
+    public float grapplePullSpeed = 22f;
+    public float grappleCooldown = 0.22f;
+    public float grappleMaxPullDuration = 0.45f;
+    [Header("Schleim-Blob (Schuss & Platztausch)")]
+    public float blobSpeed = 18f;
+    public float blobGravity = 0f;
+    public float blobRadius = 0.18f;
+    public float blobCooldown = 0.2f;
+    public float blobMaxLifetime = 6f;
+    public Color blobColor = new Color(0.45f, 1f, 0.72f, 1f);
+    public int blobDamage = 1;
+    public float blobEnemyBounceBackSpeed = 6.5f;
+    public float blobEnemyBounceUpVelocity = 9.5f;
+    public float blobEnemyPogoUpVelocity = 12.5f;
+    public float blobHitInvincibility = 0.3f;
+    [Range(0.5f, 1f)] public float blobShrinkScaleMultiplier = 0.80f;
+    [Header("Flummi-Ramm-Angriff (Viereck / 4-Wege)")]
+    public float ramAttackSpeed = 16.5f;
+    public float ramAttackDuration = 0.13f;
+    public float ramAttackEndSpeed = 4.5f;
+    public float ramAttackCooldown = 0.22f;
+    public int ramAttackDamage = 1;
+    public float ramEnemyBounceBackSpeed = 7.5f;
+    public float ramEnemyBounceUpVelocity = 9.0f;
+    public float ramEnemyPogoUpVelocity = 13.5f;
+    public float ramWallBounceSpeed = 5.5f;
+    public float ramPostHitInvincibility = 0.25f;
+    [Header("Schleim-Peitsche (Normal-Angriff)")]
+    public float whipAttackRange = 3.2f;
+    public float whipAttackRadius = 0.28f;
+    public float whipExtendDuration = 0.09f;
+    public float whipRetractDuration = 0.09f;
+    public float whipAttackCooldown = 0.24f;
+    public int whipAttackDamage = 1;
+    public float whipPogoUpVelocity = 13.5f;
+    public float whipSideRecoilSpeed = 3.5f;
+    public float whipWaveAmplitude = 0.22f;
+    public Color whipColor = new Color(0.45f, 1f, 0.72f, 1f);
 }
 </file>
 
 <file path="Slime/SlimeData.cs.meta">
 fileFormatVersion: 2
 guid: eb1e4e3a3f88d404eb65d49e2170d882
+</file>
+
+<file path="Slime/SlimeGrappleState.cs">
+using UnityEngine;
+
+public class SlimeGrappleState : SlimeState
+{
+    private enum GrapplePhase
+    {
+        Extending,
+        RetractingMiss,
+        PullingToTarget
+    }
+
+    private GrapplePhase phase;
+    private Vector2 grappleDirection;
+    private Vector2 targetPoint;
+    private float targetDistance;
+    private float currentLength;
+    private float phaseTimer;
+    private bool hitTarget;
+
+    public bool IsPulling => phase == GrapplePhase.PullingToTarget;
+    public bool WasGroundedOnEnter { get; private set; }
+
+    public SlimeGrappleState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
+        : base(controller, stateMachine, data) { }
+
+    public override void Enter()
+    {
+        Abilities.IsBalloonFloating = false;
+        WasGroundedOnEnter = Motor.IsGrounded;
+        grappleDirection = Get4WayAimDirection();
+
+        phase = GrapplePhase.Extending;
+        currentLength = 0f;
+        phaseTimer = 0f;
+        hitTarget = false;
+
+        EvaluateTarget();
+
+        Motor.Velocity = Vector2.zero;
+        controller.GrappleVisual?.Show(GetOrigin(), GetOrigin());
+    }
+
+    public override void Exit()
+    {
+        Abilities.ConsumeGrapple();
+        controller.GrappleVisual?.Hide();
+    }
+
+    public override void FrameUpdate()
+    {
+        phaseTimer += Time.deltaTime;
+        Vector2 origin = GetOrigin();
+
+        switch (phase)
+        {
+            case GrapplePhase.Extending:
+            {
+                float extendSpeed = (data != null && data.grappleExtendSpeed > 1f) ? data.grappleExtendSpeed : 42f;
+                currentLength = Mathf.MoveTowards(currentLength, targetDistance, extendSpeed * Time.deltaTime);
+                controller.GrappleVisual?.UpdateLine(origin, origin + grappleDirection * currentLength);
+
+                if (currentLength >= targetDistance - 0.01f)
+                    OnReachTarget();
+                break;
+            }
+
+            case GrapplePhase.RetractingMiss:
+            {
+                float retractSpeed = (data != null && data.grappleRetractSpeed > 1f) ? data.grappleRetractSpeed : 48f;
+                currentLength = Mathf.MoveTowards(currentLength, 0f, retractSpeed * Time.deltaTime);
+                controller.GrappleVisual?.UpdateLine(origin, origin + grappleDirection * currentLength);
+
+                if (currentLength <= 0.02f)
+                {
+                    if (WasGroundedOnEnter && Motor.IsGrounded)
+                        stateMachine.ChangeState(controller.GroundedState);
+                    else
+                        stateMachine.ChangeState(controller.AirborneState);
+                }
+                break;
+            }
+
+            case GrapplePhase.PullingToTarget:
+            {
+                controller.GrappleVisual?.UpdateLine(origin, targetPoint);
+
+                // Optionaler Sprung-Abbruch während des Heranziehens
+                if (phaseTimer > 0.05f && Input.HasBufferedJump)
+                {
+                    controller.ConsumeJumpBuffer();
+                    float jumpVel = data != null ? data.jumpVelocity : 13.5f;
+                    Motor.Velocity = new Vector2(Motor.Velocity.x * 0.65f, jumpVel);
+                    stateMachine.ChangeState(controller.AirborneState);
+                    return;
+                }
+
+                float maxPull = (data != null && data.grappleMaxPullDuration > 0.1f) ? data.grappleMaxPullDuration : 0.45f;
+                if (phaseTimer >= maxPull || Vector2.Distance(origin, targetPoint) <= 0.35f)
+                {
+                    stateMachine.ChangeState(controller.AirborneState);
+                }
+                break;
+            }
+        }
+    }
+
+    public override void PhysicsUpdate()
+    {
+        if (phase == GrapplePhase.PullingToTarget)
+        {
+            Vector2 toTarget = targetPoint - GetOrigin();
+            float pullSpeed = (data != null && data.grapplePullSpeed > 1f) ? data.grapplePullSpeed : 22f;
+            Motor.Velocity = toTarget.sqrMagnitude > 0.001f ? toTarget.normalized * pullSpeed : Vector2.zero;
+        }
+        else
+        {
+            Motor.Velocity = Vector2.zero;
+        }
+    }
+
+    private void EvaluateTarget()
+    {
+        Vector2 origin = GetOrigin();
+        float range = (data != null && data.grappleRange > 0.5f) ? data.grappleRange : 5.5f;
+        float castRadius = (data != null && data.grappleCastRadius > 0.02f) ? data.grappleCastRadius : 0.22f;
+
+        LayerMask grappleMask = data != null ? data.grappleLayer : 0;
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        LayerMask combinedMask = grappleMask | solidMask;
+
+        RaycastHit2D[] hits = Physics2D.CircleCastAll(origin, castRadius, grappleDirection, range, combinedMask);
+        float closestDist = range;
+        RaycastHit2D bestHit = default;
+        bool foundHit = false;
+
+        foreach (var hit in hits)
+        {
+            if (hit.collider == null || hit.collider.gameObject == controller.gameObject)
+                continue;
+
+            if (hit.distance <= 0.02f && Vector2.Dot(hit.normal, grappleDirection) > -0.25f)
+                continue;
+
+            if (hit.distance < closestDist)
+            {
+                closestDist = hit.distance;
+                bestHit = hit;
+                foundHit = true;
+            }
+        }
+
+        if (!foundHit)
+        {
+            targetDistance = range;
+            targetPoint = origin + grappleDirection * range;
+            return;
+        }
+
+        bool isGrappleObject = grappleMask.value != 0 && ((1 << bestHit.collider.gameObject.layer) & grappleMask.value) != 0;
+        hitTarget = isGrappleObject && bestHit.distance > 0.35f;
+        targetPoint = bestHit.point;
+        targetDistance = Mathf.Max(0.1f, bestHit.distance);
+    }
+
+    private void OnReachTarget()
+    {
+        phaseTimer = 0f;
+
+        if (hitTarget)
+        {
+            if (Motor.IsGrounded)
+                Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
+
+            phase = GrapplePhase.PullingToTarget;
+            Visuals.ApplySquashAndStretch(0.85f, 1.18f);
+        }
+        else
+        {
+            phase = GrapplePhase.RetractingMiss;
+        }
+    }
+
+    private Vector2 Get4WayAimDirection()
+    {
+        Vector2 aim = Input.RawAimInput;
+        Vector2 dir;
+
+        if (aim.sqrMagnitude > 0.04f)
+        {
+            if (Mathf.Abs(aim.y) > Mathf.Abs(aim.x))
+                dir = new Vector2(0f, Mathf.Sign(aim.y));
+            else
+                dir = new Vector2(Mathf.Sign(aim.x), 0f);
+        }
+        else
+        {
+            Vector2 facing = Abilities.LastFacingDirection;
+            if (Mathf.Abs(facing.y) > Mathf.Abs(facing.x))
+                dir = new Vector2(0f, Mathf.Sign(facing.y));
+            else
+                dir = new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
+        }
+
+        if (Motor.IsGrounded && Vector2.Dot(dir, Motor.EffectiveSurfaceNormal) < -0.5f)
+        {
+            Vector2 n = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
+            if (Mathf.Abs(n.y) > 0.5f)
+                dir = new Vector2(Abilities.LastFacingDirection.x >= 0f ? 1f : -1f, 0f);
+            else
+                dir = new Vector2(0f, Abilities.LastFacingDirection.y >= 0f ? 1f : -1f);
+        }
+
+        return dir;
+    }
+
+    private Vector2 GetOrigin()
+    {
+        return (Vector2)controller.transform.position + (Motor.BoxCollider != null ? Motor.BoxCollider.offset : Vector2.zero);
+    }
+}
+</file>
+
+<file path="Slime/SlimeGrappleState.cs.meta">
+fileFormatVersion: 2
+guid: 4c75421b284e42441b1e867c1dd020c6
+</file>
+
+<file path="Slime/SlimeGrappleVisual.cs">
+using UnityEngine;
+
+public class SlimeGrappleVisual : MonoBehaviour
+{
+    [Header("Optik (Prototyp)")]
+    [SerializeField] private Color grappleColor = new Color(1f, 0.45f, 0.72f, 0.95f);
+    [SerializeField] private float startWidth = 0.16f;
+    [SerializeField] private float endWidth = 0.08f;
+    [SerializeField] private int sortingOrder = 4;
+
+    private LineRenderer lineRenderer;
+
+    private void Awake()
+    {
+        lineRenderer = GetComponent<LineRenderer>();
+        if (lineRenderer == null)
+            lineRenderer = gameObject.AddComponent<LineRenderer>();
+
+        lineRenderer.positionCount = 2;
+        lineRenderer.useWorldSpace = true;
+        lineRenderer.startWidth = startWidth;
+        lineRenderer.endWidth = endWidth;
+        lineRenderer.numCapVertices = 6;
+        lineRenderer.sortingOrder = sortingOrder;
+
+        if (lineRenderer.sharedMaterial == null)
+        {
+            Shader spriteShader = Shader.Find("Sprites/Default");
+            if (spriteShader != null)
+                lineRenderer.material = new Material(spriteShader);
+        }
+
+        lineRenderer.startColor = grappleColor;
+        lineRenderer.endColor = grappleColor;
+        lineRenderer.enabled = false;
+    }
+
+    public void Show(Vector2 startPos, Vector2 tipPos)
+    {
+        if (lineRenderer == null) return;
+        lineRenderer.enabled = true;
+        UpdateLine(startPos, tipPos);
+    }
+
+    public void UpdateLine(Vector2 startPos, Vector2 tipPos)
+    {
+        if (lineRenderer == null || !lineRenderer.enabled) return;
+        lineRenderer.SetPosition(0, new Vector3(startPos.x, startPos.y, 0f));
+        lineRenderer.SetPosition(1, new Vector3(tipPos.x, tipPos.y, 0f));
+    }
+
+    public void Hide()
+    {
+        if (lineRenderer != null)
+            lineRenderer.enabled = false;
+    }
+}
+</file>
+
+<file path="Slime/SlimeGrappleVisual.cs.meta">
+fileFormatVersion: 2
+guid: 4a1fe7392cf21564f89b45284fea9d5f
 </file>
 
 <file path="Slime/SlimeGroundedState.cs">
@@ -916,15 +1706,7 @@ public class SlimeGroundedState : SlimeState
             return;
         }
 
-        // 2. Schleim-Peitsche
-        if (Input.HasBufferedAttack && Abilities.CanUseWhip())
-        {
-            Input.ConsumeAttackBuffer();
-            stateMachine.ChangeState(controller.WhipState);
-            return;
-        }
-
-        // 3. Kugel-Form mit Cooldown aktualisieren
+        // 2. Kugel-Form mit Cooldown aktualisieren
         Abilities.UpdateBallMode(Input.BallModeHeld);
 
         Vector2 surfaceNormal = Motor.EffectiveSurfaceNormal;
@@ -971,7 +1753,7 @@ public class SlimeGroundedState : SlimeState
             downHoldTimer = 0f;
         }
 
-        // 4. Sprung
+        // 3. Sprung
         if (Input.HasBufferedJump)
             ExecuteJump(surfaceNormal, isOuterCorner, isCeiling, isWall);
     }
@@ -1129,21 +1911,33 @@ public class SlimeInput : MonoBehaviour
     public bool BallModeHeld { get; private set; }
     public bool DashPressedThisFrame { get; private set; }
 
-    // Basis-Angriff (vorbereitet)
+    // Peitsche (Viereck/X), Flummi-Ramm (R1/RB), Blob (L2/LT), Platz tauschen (Kreis/B)
     public bool AttackPressedThisFrame { get; private set; }
+    public bool RamPressedThisFrame { get; private set; }
+    public bool BlobPressedThisFrame { get; private set; }
+    public bool SwapPressedThisFrame { get; private set; }
 
     private float stickDeadzone = 0.2f;
     private float jumpBufferDuration = 0.12f;
     private float dashBufferDuration = 0.12f;
     private float attackBufferDuration = 0.12f;
+    private float ramBufferDuration = 0.12f;
+    private float blobBufferDuration = 0.12f;
+    private float swapBufferDuration = 0.12f;
 
     private float jumpBufferTimer;
     private float dashBufferTimer;
     private float attackBufferTimer;
+    private float ramBufferTimer;
+    private float blobBufferTimer;
+    private float swapBufferTimer;
 
     public bool HasBufferedJump => jumpBufferTimer > 0f;
     public bool HasBufferedDash => dashBufferTimer > 0f;
     public bool HasBufferedAttack => attackBufferTimer > 0f;
+    public bool HasBufferedRam => ramBufferTimer > 0f;
+    public bool HasBufferedBlob => blobBufferTimer > 0f;
+    public bool HasBufferedSwap => swapBufferTimer > 0f;
 
     public void Initialize(float deadzone, float jumpBuffer)
     {
@@ -1154,6 +1948,9 @@ public class SlimeInput : MonoBehaviour
     public void ConsumeJumpBuffer() => jumpBufferTimer = 0f;
     public void ConsumeDashBuffer() => dashBufferTimer = 0f;
     public void ConsumeAttackBuffer() => attackBufferTimer = 0f;
+    public void ConsumeRamBuffer() => ramBufferTimer = 0f;
+    public void ConsumeBlobBuffer() => blobBufferTimer = 0f;
+    public void ConsumeSwapBuffer() => swapBufferTimer = 0f;
 
     public void ClearAllInputs()
     {
@@ -1165,9 +1962,15 @@ public class SlimeInput : MonoBehaviour
         BallModeHeld = false;
         DashPressedThisFrame = false;
         AttackPressedThisFrame = false;
+        RamPressedThisFrame = false;
+        BlobPressedThisFrame = false;
+        SwapPressedThisFrame = false;
         jumpBufferTimer = 0f;
         dashBufferTimer = 0f;
         attackBufferTimer = 0f;
+        ramBufferTimer = 0f;
+        blobBufferTimer = 0f;
+        swapBufferTimer = 0f;
     }
 
     public void ReadInput(bool blockInput = false)
@@ -1185,6 +1988,9 @@ public class SlimeInput : MonoBehaviour
         bool dashBallPressed = false;
         bool dashBallHeld = false;
         bool attackPressed = false;
+        bool ramPressed = false;
+        bool blobPressed = false;
+        bool swapPressed = false;
 
         // --- 1. TASTATUR & MAUS ---
         var keyboard = Keyboard.current;
@@ -1198,24 +2004,24 @@ public class SlimeInput : MonoBehaviour
             if (input.sqrMagnitude > 0.01f)
                 rawAim = input.normalized;
 
-            // Springen / Schweben
             if (keyboard.spaceKey.wasPressedThisFrame) jumpPressed = true;
             if (keyboard.spaceKey.isPressed) jumpIsHeld = true;
 
-            // Dash + Flummi-Modus (Left Shift)
             if (keyboard.leftShiftKey.wasPressedThisFrame) dashBallPressed = true;
             if (keyboard.leftShiftKey.isPressed) dashBallHeld = true;
 
-            // Basis-Angriff
             if (keyboard.jKey.wasPressedThisFrame) attackPressed = true;
+            if (keyboard.kKey.wasPressedThisFrame) ramPressed = true;
+            if (keyboard.qKey.wasPressedThisFrame) blobPressed = true;
+            if (keyboard.eKey.wasPressedThisFrame) swapPressed = true;
         }
 
         var mouse = Mouse.current;
         if (mouse != null)
         {
             if (mouse.leftButton.wasPressedThisFrame) attackPressed = true;
+            if (mouse.middleButton.wasPressedThisFrame) swapPressed = true;
 
-            // Dash + Flummi-Modus (Rechtsklick)
             if (mouse.rightButton.wasPressedThisFrame) dashBallPressed = true;
             if (mouse.rightButton.isPressed) dashBallHeld = true;
         }
@@ -1253,14 +2059,23 @@ public class SlimeInput : MonoBehaviour
                 input += stick;
             }
 
-            // Sprung / Schweben auf Kreuz / A
+            // Sprung / Schweben: Kreuz / A
             if (gamepad.buttonSouth.wasPressedThisFrame) jumpPressed = true;
             if (gamepad.buttonSouth.isPressed) jumpIsHeld = true;
 
-            // Basis-Angriff auf Viereck / X
+            // Peitsche (Normal-Angriff): Viereck / X
             if (gamepad.buttonWest.wasPressedThisFrame) attackPressed = true;
 
-            // Dash + Flummi-Modus vereint auf R2 / RT (Kreis / B ist jetzt frei)
+            // Flummi-Ramm-Angriff: R1 / RB
+            if (gamepad.rightShoulder.wasPressedThisFrame) ramPressed = true;
+
+            // Blob schießen: L2 / LT
+            if (gamepad.leftTrigger.wasPressedThisFrame) blobPressed = true;
+
+            // Platz tauschen: Kreis / B
+            if (gamepad.buttonEast.wasPressedThisFrame) swapPressed = true;
+
+            // Dash + Flummi-Modus: R2 / RT
             if (gamepad.rightTrigger.wasPressedThisFrame) dashBallPressed = true;
             if (gamepad.rightTrigger.isPressed) dashBallHeld = true;
         }
@@ -1277,6 +2092,15 @@ public class SlimeInput : MonoBehaviour
         if (attackPressed) attackBufferTimer = attackBufferDuration;
         else if (attackBufferTimer > 0f) attackBufferTimer -= Time.unscaledDeltaTime;
 
+        if (ramPressed) ramBufferTimer = ramBufferDuration;
+        else if (ramBufferTimer > 0f) ramBufferTimer -= Time.unscaledDeltaTime;
+
+        if (blobPressed) blobBufferTimer = blobBufferDuration;
+        else if (blobBufferTimer > 0f) blobBufferTimer -= Time.unscaledDeltaTime;
+
+        if (swapPressed) swapBufferTimer = swapBufferDuration;
+        else if (swapBufferTimer > 0f) swapBufferTimer -= Time.unscaledDeltaTime;
+
         MoveInput = input;
         RawAimInput = rawAim;
         JumpPressedThisFrame = jumpPressed;
@@ -1285,6 +2109,9 @@ public class SlimeInput : MonoBehaviour
         BallModeHeld = dashBallHeld;
         DashPressedThisFrame = dashBallPressed;
         AttackPressedThisFrame = attackPressed;
+        RamPressedThisFrame = ramPressed;
+        BlobPressedThisFrame = blobPressed;
+        SwapPressedThisFrame = swapPressed;
     }
 }
 </file>
@@ -1318,11 +2145,8 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float maxForwardLean = 0.28f;
 
     [Header("Luft-Form & Wand-Klatscher (Versteckte Rotation)")]
-    [Tooltip("Wie rund der Slime in der Luft wird (versteckt die Drehung beim Wand-Aufprall)")]
     [Range(0f, 1f)] [SerializeField] private float airBlobRoundness = 0.65f;
-    [Tooltip("Wie stark er beim Klatschen an eine Wand/Decke breitgedrückt wird")]
     [Range(0.15f, 0.55f)] [SerializeField] private float wallSplatSquash = 0.42f;
-    [Tooltip("Wie schnell der Klatscher in die normale Wand-Form übergeht")]
     [SerializeField] private float splatMeltSpeed = 8f;
 
     [Header("Zustands-Übergänge (Weiches Morphen)")]
@@ -1331,6 +2155,12 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float scaleStiffness = 130f;
     [SerializeField] private float scaleDamping = 11f;
     [Range(0f, 0.5f)] [SerializeField] private float balloonSplatStrength = 0.25f;
+
+    [Header("Mesh-Peitsche (Direkte Verformung)")]
+    [Tooltip("Wie schmal der Bereich am Körper ist, der zur Peitsche ausgezogen wird")]
+    [Range(0.25f, 1.0f)] [SerializeField] private float whipWidthFocus = 0.62f;
+    [Tooltip("Wie stark sich die Peitsche zur Spitze hin verjüngt")]
+    [Range(0.2f, 0.95f)] [SerializeField] private float whipTipPinch = 0.78f;
 
     [Header("Ballon-Schweben & Flummi-Kugel")]
     [Range(0f, 0.5f)] [SerializeField] private float floatLeanMultiplier = 0.12f;
@@ -1344,9 +2174,7 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float idleBreathSpeed = 3.2f;
     [SerializeField] private float idleBreathAmount = 0.04f;
     [SerializeField] private float cornerRoundRadius = 0.18f;
-    [Tooltip("Zieht die Unterseite bündig in die 90°-Innen-Ecke hinein")]
     [Range(0f, 0.45f)] [SerializeField] private float innerCornerPull = 0.22f;
-    [Tooltip("Wie stark die eingedrückte Masse entlang von Boden/Wand weggleitet")]
     [Range(0f, 0.8f)] [SerializeField] private float innerCornerSlide = 0.35f;
 
     private Mesh _mesh;
@@ -1370,7 +2198,7 @@ public class SlimeMeshDeformer : MonoBehaviour
     private Vector2 _lastNormalB = Vector2.right;
     private float _smoothedCornerProgress = 0.5f;
 
-    // Innen-Ecken-Status (echte 90°-L-Projektion)
+    // Innen-Ecken-Status
     private float _innerActiveBlend = 0f;
     private float _innerPullBlend = 0f;
     private Vector2 _lastInnerVertex;
@@ -1522,7 +2350,12 @@ public class SlimeMeshDeformer : MonoBehaviour
         bool isBallMode,
         bool isFloating,
         float targetScaleMult,
-        float deltaTime)
+        float deltaTime,
+        Vector2 whipWorldDir = default,
+        float whipLength = 0f,
+        float whipWaveAmp = 0f,
+        float whipWavePhase = 0f,
+        float whipCrackStraighten = 0f)
     {
         if (_mesh == null || deltaTime <= 0.0001f) return;
 
@@ -1556,7 +2389,7 @@ public class SlimeMeshDeformer : MonoBehaviour
         _scaleVelocity += scaleForce * deltaTime;
         _currentScaleMult = Mathf.Max(0.5f, _currentScaleMult + _scaleVelocity * deltaTime);
 
-        // 5. Außen-Ecken-Übergang (etwas weicheres Ausblenden, damit die Kurve länger sichtbar bleibt)
+        // 5. Außen-Ecken-Übergang
         if (isOnOuterCorner && !isBallMode && !isFloating)
         {
             float clampedProg = Mathf.Clamp01(cornerProgress);
@@ -1577,7 +2410,7 @@ public class SlimeMeshDeformer : MonoBehaviour
             _wasOnOuterCorner = false;
         }
 
-        // 6. Innen-Ecken-Übergang (aktive L-Projektion)
+        // 6. Innen-Ecken-Übergang
         bool useInner = hasInnerCorner && !isOnOuterCorner && !isBallMode && !isFloating;
         if (useInner)
         {
@@ -1593,7 +2426,19 @@ public class SlimeMeshDeformer : MonoBehaviour
             _innerPullBlend = Mathf.Lerp(_innerPullBlend, 0f, 1f - Mathf.Exp(-14f * deltaTime));
         }
 
-        // 7. Vertices berechnen
+        // 7. Peitschen-Richtung in lokale Mesh-Koordinaten umrechnen
+        bool hasMeshWhip = whipLength > 0.05f && whipWorldDir.sqrMagnitude > 0.01f;
+        Vector2 localWhipDir = Vector2.zero;
+        Vector2 localWhipPerp = Vector2.zero;
+        float activeWaveAmp = whipWaveAmp * (1f - whipCrackStraighten);
+        if (hasMeshWhip)
+        {
+            Vector3 localDir3 = transform.InverseTransformDirection(new Vector3(whipWorldDir.x, whipWorldDir.y, 0f));
+            localWhipDir = new Vector2(localDir3.x, localDir3.y).normalized;
+            localWhipPerp = new Vector2(-localWhipDir.y, localWhipDir.x);
+        }
+
+        // 8. Vertices berechnen
         float idleWeight = Mathf.Clamp01(1f - Mathf.Max(_currentBallBlend, _currentFloatBlend));
         float breath = Mathf.Sin(Time.time * idleBreathSpeed) * idleBreathAmount * idleWeight;
         float totalStretch = Mathf.Clamp(_currentStretch + breath, -0.58f, 0.58f);
@@ -1670,7 +2515,44 @@ public class SlimeMeshDeformer : MonoBehaviour
 
             Vector3 finalLocalPos = new Vector3(x * _currentScaleMult, y * _currentScaleMult, 0f);
 
-            // D) 90°-Schmiegen um Außen-Ecken
+            // D) Direkte Mesh-Peitsche: zieht die Angriffsseite als schwingenden Tentakel heraus
+            if (hasMeshWhip)
+            {
+                Vector2 local2D = new Vector2(finalLocalPos.x, finalLocalPos.y);
+                float along = Vector2.Dot(local2D, localWhipDir);
+                float across = Vector2.Dot(local2D, localWhipPerp);
+
+                float dirExtent = Mathf.Abs(localWhipDir.x) * halfW + Mathf.Abs(localWhipDir.y) * halfH;
+                float perpExtent = Mathf.Abs(localWhipPerp.x) * halfW + Mathf.Abs(localWhipPerp.y) * halfH;
+
+                if (along > 0f && dirExtent > 0.05f)
+                {
+                    float tAlong = Mathf.Clamp01(along / (dirExtent * _currentScaleMult));
+                    float tAcross = Mathf.Abs(across) / Mathf.Max(0.05f, perpExtent * _currentScaleMult);
+
+                    // Nur der mittlere Bereich der Angriffsseite zieht sich als Peitsche raus
+                    float widthMask = Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(tAcross / whipWidthFocus));
+                    float stretchCurve = Mathf.Pow(tAlong, 2.2f) * widthMask;
+
+                    if (stretchCurve > 0.001f)
+                    {
+                        float extraDist = Mathf.Max(0f, whipLength - dirExtent * _currentScaleMult) * stretchCurve;
+                        float wave = Mathf.Sin(stretchCurve * Mathf.PI * 2.2f - whipWavePhase)
+                                   * activeWaveAmp
+                                   * Mathf.Sin(stretchCurve * Mathf.PI);
+
+                        local2D += localWhipDir * extraDist;
+                        local2D += localWhipPerp * wave;
+                        // Zur Spitze hin verjüngen
+                        local2D -= localWhipPerp * (across * stretchCurve * whipTipPinch);
+
+                        finalLocalPos.x = local2D.x;
+                        finalLocalPos.y = local2D.y;
+                    }
+                }
+            }
+
+            // E) 90°-Schmiegen um Außen-Ecken
             if (_cornerWrapBlend > 0.001f && !isBallMode && !isFloating)
             {
                 float s = (x * _currentScaleMult) * sideSign + cornerShift;
@@ -1691,7 +2573,7 @@ public class SlimeMeshDeformer : MonoBehaviour
                 finalLocalPos = Vector3.Lerp(finalLocalPos, wrappedLocalPos, _cornerWrapBlend);
             }
 
-            // E) 90°-Falten in Innen-Ecken (bündig an Boden & Wand, kein Clipping)
+            // F) 90°-Falten in Innen-Ecken
             if (_innerActiveBlend > 0.001f && _cornerWrapBlend < 0.5f && !isBallMode && !isFloating)
             {
                 Vector3 worldPos3 = transform.TransformPoint(finalLocalPos);
@@ -1700,14 +2582,12 @@ public class SlimeMeshDeformer : MonoBehaviour
                 float d1 = Vector2.Dot(rel, _lastInnerNormalA);
                 float d2 = Vector2.Dot(rel, _lastInnerNormalB);
 
-                // Unterseite sanft in die 90°-Spitze ziehen, damit keine Luftlücke bleibt
                 float bottomWeight = (1f - vNorm) * (1f - vNorm);
                 float centerWeight = 1f - Mathf.Abs(uNorm) * 0.45f;
                 float pull = innerCornerPull * _innerPullBlend * bottomWeight * centerWeight;
                 d1 -= pull;
                 d2 -= pull;
 
-                // Symmetrisches Falten entlang beider Flächen (verhindert Wand-Clipping)
                 float pen1 = Mathf.Max(0f, -d1);
                 float pen2 = Mathf.Max(0f, -d2);
                 d1 = Mathf.Max(0f, d1) + Mathf.Max(0f, pen2 - pen1) * innerCornerSlide;
@@ -1752,6 +2632,8 @@ public class SlimeMotor : MonoBehaviour
     public Vector2 Velocity { get; set; }
     public bool IsGrounded { get; set; }
     public bool HitWall { get; private set; }
+    public bool HitSurface { get; private set; }
+    public Vector2 LastHitNormal { get; private set; }
     public Vector2 TargetSurfaceNormal { get; set; } = Vector2.up;
     public Vector2 CurrentSurfaceNormal { get; set; } = Vector2.up;
 
@@ -1930,6 +2812,8 @@ public class SlimeMotor : MonoBehaviour
         HasInnerCornerVisual = false;
         IsGrounded = false;
         HitWall = false;
+        HitSurface = false;
+        LastHitNormal = Vector2.zero;
         IsInInnerCornerPocket = false;
         InnerCornerAdjacentNormal = Vector2.zero;
 
@@ -2044,6 +2928,8 @@ public class SlimeMotor : MonoBehaviour
                         TargetSurfaceNormal = hitWallNormal;
                         CurrentSurfaceNormal = hitWallNormal;
                         HitWall = true;
+                        HitSurface = true;
+                        LastHitNormal = hitWallNormal;
                         IsInInnerCornerPocket = true;
                         InnerCornerAdjacentNormal = currentNormal;
                         innerCornerSlowdownTimer = (data != null && data.innerCornerSlowdownDuration > 0f) ? data.innerCornerSlowdownDuration : 0.05f;
@@ -2054,6 +2940,8 @@ public class SlimeMotor : MonoBehaviour
                     else
                     {
                         HitWall = true;
+                        HitSurface = true;
+                        LastHitNormal = hitWallNormal;
                         Velocity = Vector2.zero;
                         remainingMove = 0f;
                         break;
@@ -2221,6 +3109,7 @@ public class SlimeMotor : MonoBehaviour
         Vector2 impactVelocity = Velocity;
         bool isBall = abilities != null && abilities.IsBallMode;
         bool isDashing = abilities != null && abilities.IsDashing;
+        bool isRamming = abilities != null && abilities.IsRamAttacking;
 
         // 1. Vertikale Kollision (Boden / Decke)
         if (Mathf.Abs(deltaMovement.y) > 0.0001f)
@@ -2248,10 +3137,20 @@ public class SlimeMotor : MonoBehaviour
                     return;
                 }
 
-                if (CanAttachTo(snappedNormal, hitCol) && (!isBall || snappedNormal.y > 0.5f))
-                    AttachToSurfaceFromAir(ref position, snappedNormal);
-                else
+                if (isRamming)
+                {
+                    HitSurface = true;
+                    LastHitNormal = snappedNormal;
                     Velocity = new Vector2(Velocity.x, 0f);
+                }
+                else if (CanAttachTo(snappedNormal, hitCol) && (!isBall || snappedNormal.y > 0.5f))
+                {
+                    AttachToSurfaceFromAir(ref position, snappedNormal);
+                }
+                else
+                {
+                    Velocity = new Vector2(Velocity.x, 0f);
+                }
             }
             else
             {
@@ -2277,6 +3176,8 @@ public class SlimeMotor : MonoBehaviour
                 Vector2 snappedNormal = SnapToCardinal(hitBuffer[validHitIndex].normal);
                 Collider2D hitCol = hitBuffer[validHitIndex].collider;
                 HitWall = true;
+                HitSurface = true;
+                LastHitNormal = snappedNormal;
 
                 if (ShouldElasticBounce(snappedNormal, impactVelocity, isBall, isDashing))
                 {
@@ -2286,8 +3187,8 @@ public class SlimeMotor : MonoBehaviour
                     return;
                 }
 
-                // In Kugel-Form klebt der Slime nicht an Wänden, sondern rutscht ab
-                if (!isBall && CanAttachTo(snappedNormal, hitCol))
+                // In Kugel-Form oder beim Ramm-Angriff klebt der Slime nicht an Wänden
+                if (!isBall && !isRamming && CanAttachTo(snappedNormal, hitCol))
                     AttachToSurfaceFromAir(ref position, snappedNormal);
                 else
                     Velocity = new Vector2(0f, Velocity.y);
@@ -2529,6 +3430,7 @@ public class SlimeMotor : MonoBehaviour
             }
         }
     }
+
     private void UpdateInnerCornerVisualData(Vector2 center, Vector2 surfaceNormal)
     {
         Vector2 tangent = new Vector2(surfaceNormal.y, -surfaceNormal.x);
@@ -2572,12 +3474,491 @@ public class SlimeMotor : MonoBehaviour
         InnerCornerNormalB = bestNormal;
         HasInnerCornerVisual = true;
     }
+
+    public void TeleportTo(Vector2 targetCenter, bool attachToSurface = false, Vector2 surfaceNormal = default)
+    {
+        ClearCornerState();
+        detachCooldownTimer = 0f;
+        lastDetachedNormal = Vector2.zero;
+        secondaryDetachedNormal = Vector2.zero;
+
+        Vector2 newPos = targetCenter - boxCollider.offset;
+        if (rb != null)
+        {
+            rb.position = newPos;
+            rb.linearVelocity = Vector2.zero;
+        }
+        transform.position = new Vector3(newPos.x, newPos.y, transform.position.z);
+
+        if (attachToSurface && surfaceNormal.sqrMagnitude > 0.1f)
+        {
+            Vector2 snapped = SnapToCardinal(surfaceNormal);
+            CurrentSurfaceNormal = snapped;
+            TargetSurfaceNormal = snapped;
+            IsGrounded = true;
+        }
+        else
+        {
+            CurrentSurfaceNormal = Vector2.up;
+            TargetSurfaceNormal = Vector2.up;
+            IsGrounded = false;
+        }
+    }
 }
 </file>
 
 <file path="Slime/SlimeMotor.cs.meta">
 fileFormatVersion: 2
 guid: 272d07be8b807134688b3673df1cf7b6
+</file>
+
+<file path="Slime/SlimeRamAttackState.cs">
+using UnityEngine;
+
+public class SlimeRamAttackState : SlimeState
+{
+    private Vector2 attackDir;
+    private float attackTimer;
+    private bool stayGrounded;
+    private bool startedOnFloor;
+    private bool hasHitEnemy;
+
+    public bool StayGrounded => stayGrounded;
+
+    public SlimeRamAttackState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
+        : base(controller, stateMachine, data) { }
+
+    public bool TryResolveDirection(out Vector2 resolvedDir, out bool shouldStayGrounded)
+    {
+        resolvedDir = GetRaw4WayDirection();
+        shouldStayGrounded = false;
+
+        if (!Motor.IsGrounded)
+            return true;
+
+        Vector2 normal = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
+        float dot = Vector2.Dot(resolvedDir, normal);
+
+        // 1. Direkt IN die eigene Haftfläche -> nichts passiert
+        if (dot < -0.5f)
+            return false;
+
+        // 2. Entlang der Haftfläche -> Kontakt behalten
+        if (Mathf.Abs(dot) < 0.25f)
+        {
+            shouldStayGrounded = true;
+            return true;
+        }
+
+        // 3. Am Boden nach oben erlaubt, an Wand/Decke nicht ablösen
+        if (normal.y > 0.5f)
+        {
+            shouldStayGrounded = false;
+            return true;
+        }
+
+        return false;
+    }
+
+    public void Prepare(Vector2 dir, bool keepGrounded)
+    {
+        attackDir = dir;
+        stayGrounded = keepGrounded;
+        startedOnFloor = Motor.IsGrounded && Motor.EffectiveSurfaceNormal.y > 0.5f;
+    }
+
+    public override void Enter()
+    {
+        Abilities.IsRamAttacking = true;
+        Abilities.IsBalloonFloating = false;
+        hasHitEnemy = false;
+
+        float duration = (data != null && data.ramAttackDuration > 0.02f) ? data.ramAttackDuration : 0.13f;
+        float speed = (data != null && data.ramAttackSpeed > 1f) ? data.ramAttackSpeed : 16.5f;
+        attackTimer = duration;
+
+        controller.GrantAttackInvincibility(duration + 0.06f);
+
+        if (stayGrounded)
+        {
+            Vector2 normal = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
+            Vector2 tangent = new Vector2(normal.y, -normal.x);
+            float tangentSign = Mathf.Sign(Vector2.Dot(attackDir, tangent));
+            Motor.Velocity = new Vector2(tangentSign * speed, 0f);
+        }
+        else
+        {
+            if (Motor.IsGrounded)
+                Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
+
+            Motor.Velocity = attackDir * speed;
+        }
+
+        ApplyRamStretch(attackDir);
+    }
+
+    public override void Exit()
+    {
+        Abilities.IsRamAttacking = false;
+        Abilities.ConsumeRamAttack();
+    }
+
+    public override void FrameUpdate()
+    {
+        attackTimer -= Time.deltaTime;
+        if (attackTimer <= 0f)
+        {
+            FinishMiss();
+        }
+    }
+
+    public override void PhysicsUpdate()
+    {
+        if (hasHitEnemy) return;
+
+        if (CheckEnemyHit())
+            return;
+
+        if (Motor.HitWall || Motor.HitSurface)
+        {
+            HandleSurfaceBounce();
+            return;
+        }
+
+        float speed = (data != null && data.ramAttackSpeed > 1f) ? data.ramAttackSpeed : 16.5f;
+        if (stayGrounded)
+        {
+            if (!Motor.IsGrounded)
+            {
+                stayGrounded = false;
+                Motor.Velocity = attackDir * speed;
+            }
+            else
+            {
+                Vector2 normal = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
+                Vector2 tangent = new Vector2(normal.y, -normal.x);
+                float tangentSign = Mathf.Sign(Vector2.Dot(attackDir, tangent));
+                Motor.Velocity = new Vector2(tangentSign * speed, 0f);
+            }
+        }
+        else
+        {
+            Motor.Velocity = attackDir * speed;
+        }
+    }
+
+    private bool CheckEnemyHit()
+    {
+        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+        if (enemyMask.value == 0) return false;
+
+        Vector2 center = (Vector2)controller.transform.position + Motor.BoxCollider.offset;
+        Vector2 boxSize = Motor.BoxCollider.size + Vector2.one * 0.18f;
+        Vector2 checkCenter = center + attackDir * 0.18f;
+
+        Collider2D hit = Physics2D.OverlapBox(checkCenter, boxSize, 0f, enemyMask);
+        if (hit == null || hit.gameObject == controller.gameObject)
+            return false;
+
+        hasHitEnemy = true;
+
+        int damage = (data != null && data.ramAttackDamage > 0) ? data.ramAttackDamage : 1;
+        IDamageable damageable = hit.GetComponentInParent<IDamageable>();
+        damageable?.TakeDamage(damage, attackDir);
+
+        float grace = (data != null && data.ramPostHitInvincibility > 0f) ? data.ramPostHitInvincibility : 0.25f;
+        controller.GrantAttackInvincibility(grace);
+
+        float backSpeed = (data != null && data.ramEnemyBounceBackSpeed > 0f) ? data.ramEnemyBounceBackSpeed : 5.0f;
+        float upVel = (data != null && data.ramEnemyBounceUpVelocity > 0f) ? data.ramEnemyBounceUpVelocity : 11.5f;
+        float pogoVel = (data != null && data.ramEnemyPogoUpVelocity > 0f) ? data.ramEnemyPogoUpVelocity : 14.0f;
+
+        // An Wand oder Decke: Kontakt behalten!
+        if (stayGrounded && !startedOnFloor && Motor.IsGrounded)
+        {
+            Motor.Velocity = -attackDir * (backSpeed * 0.65f);
+            Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+            stateMachine.ChangeState(controller.GroundedState);
+            return true;
+        }
+
+        if (Motor.IsGrounded)
+            Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
+
+        Vector2 rebound;
+        if (attackDir.y < -0.5f)
+        {
+            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.7f : 5f);
+            rebound = new Vector2(moveX, pogoVel);
+        }
+        else if (attackDir.y > 0.5f)
+        {
+            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.5f : 3.5f);
+            rebound = new Vector2(moveX, -upVel * 0.35f);
+        }
+        else
+        {
+            rebound = new Vector2(-attackDir.x * backSpeed, upVel);
+            controller.AirborneState.ApplyReboundControlLock(0.16f);
+        }
+
+        Abilities.ResetAllCharges();
+        Motor.Velocity = rebound;
+        Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+        stateMachine.ChangeState(controller.AirborneState);
+        return true;
+    }
+
+    private void HandleSurfaceBounce()
+    {
+        float wallBounce = (data != null && data.ramWallBounceSpeed > 0f) ? data.ramWallBounceSpeed : 8.0f;
+
+        // Nur wenn wir wirklich an einer Wand/Decke gestartet sind: Kontakt behalten
+        if (stayGrounded && !startedOnFloor && Motor.IsGrounded)
+        {
+            Visuals.ApplySquashAndStretch(0.72f, 1.32f);
+            Motor.Velocity = Vector2.zero;
+            stateMachine.ChangeState(controller.GroundedState);
+            return;
+        }
+
+        // Von Wand, Boden oder Decke sauber abstoßen
+        Vector2 detachNormal = Motor.LastHitNormal.sqrMagnitude > 0.1f ? Motor.LastHitNormal : -attackDir;
+        Motor.TriggerDetach(detachNormal, 0.15f);
+
+        if (Mathf.Abs(attackDir.x) > 0.5f)
+        {
+            // Wand getroffen -> weg von der Wand + nach oben
+            Visuals.ApplySquashAndStretch(0.72f, 1.32f);
+            Motor.Velocity = new Vector2(-attackDir.x * wallBounce, wallBounce * 1.15f);
+            controller.AirborneState.ApplyReboundControlLock(0.16f);
+        }
+        else if (attackDir.y < -0.5f)
+        {
+            // Boden getroffen -> nach oben abprallen
+            Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.6f : 4.5f);
+            Motor.Velocity = new Vector2(moveX, wallBounce * 1.35f);
+        }
+        else
+        {
+            // Decke getroffen -> nach unten abprallen
+            Visuals.ApplySquashAndStretch(1.32f, 0.72f);
+            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.6f : 4.5f);
+            Motor.Velocity = new Vector2(moveX, -wallBounce);
+        }
+
+        stateMachine.ChangeState(controller.AirborneState);
+    }
+
+    private void FinishMiss()
+    {
+        float endSpeed = (data != null && data.ramAttackEndSpeed >= 0f) ? data.ramAttackEndSpeed : 4.5f;
+
+        if (stayGrounded && Motor.IsGrounded)
+        {
+            Motor.Velocity = attackDir * endSpeed;
+            stateMachine.ChangeState(controller.GroundedState);
+        }
+        else
+        {
+            Motor.Velocity = attackDir * endSpeed;
+            stateMachine.ChangeState(controller.AirborneState);
+        }
+    }
+
+    private Vector2 GetRaw4WayDirection()
+    {
+        Vector2 aim = Input.RawAimInput;
+        if (aim.sqrMagnitude > 0.04f)
+        {
+            if (Mathf.Abs(aim.y) > Mathf.Abs(aim.x))
+                return new Vector2(0f, Mathf.Sign(aim.y));
+            return new Vector2(Mathf.Sign(aim.x), 0f);
+        }
+
+        Vector2 facing = Abilities.LastFacingDirection;
+        if (Mathf.Abs(facing.y) > Mathf.Abs(facing.x))
+            return new Vector2(0f, Mathf.Sign(facing.y));
+        return new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
+    }
+
+    private void ApplyRamStretch(Vector2 dir)
+    {
+        if (Mathf.Abs(dir.x) >= Mathf.Abs(dir.y))
+            Visuals.ApplySquashAndStretch(1.28f, 0.75f);
+        else
+            Visuals.ApplySquashAndStretch(0.75f, 1.28f);
+    }
+}
+</file>
+
+<file path="Slime/SlimeRamAttackState.cs.meta">
+fileFormatVersion: 2
+guid: fddd4781ad85b354da31821c2cdb9d64
+</file>
+
+<file path="Slime/SlimeSlashVisual.cs">
+using UnityEngine;
+
+public class SlimeSlashVisual : MonoBehaviour
+{
+    [Header("Halbkreis-Slash Optik")]
+    [SerializeField] private int arcSegments = 20;
+    [SerializeField] private float arcAngle = 150f;
+    [Range(0.2f, 0.85f)] [SerializeField] private float innerRadiusRatio = 0.45f;
+    [SerializeField] private int sortingOrder = 6;
+
+    private GameObject slashObj;
+    private Mesh mesh;
+    private MeshRenderer meshRenderer;
+
+    private Vector3[] vertices;
+    private Color[] colors;
+    private int[] triangles;
+
+    private bool isPlaying;
+    private float timer;
+    private float duration;
+    private float outerRadius;
+    private Color baseColor;
+
+    private void Awake()
+    {
+        slashObj = new GameObject("SlimeSlashArc");
+        slashObj.transform.SetParent(transform, false);
+
+        MeshFilter mf = slashObj.AddComponent<MeshFilter>();
+        meshRenderer = slashObj.AddComponent<MeshRenderer>();
+
+        Shader spriteShader = Shader.Find("Sprites/Default");
+        if (spriteShader != null)
+            meshRenderer.material = new Material(spriteShader);
+
+        meshRenderer.sortingOrder = sortingOrder;
+
+        mesh = new Mesh { name = "SlimeSlashMesh" };
+        mf.mesh = mesh;
+
+        int vertCount = (arcSegments + 1) * 2;
+        vertices = new Vector3[vertCount];
+        colors = new Color[vertCount];
+        triangles = new int[arcSegments * 6];
+
+        int t = 0;
+        for (int i = 0; i < arcSegments; i++)
+        {
+            int root = i * 2;
+            triangles[t++] = root;
+            triangles[t++] = root + 1;
+            triangles[t++] = root + 3;
+
+            triangles[t++] = root;
+            triangles[t++] = root + 3;
+            triangles[t++] = root + 2;
+        }
+
+        mesh.vertices = vertices;
+        mesh.colors = colors;
+        mesh.triangles = triangles;
+        meshRenderer.enabled = false;
+    }
+
+    public void Play(Vector2 localOffset, Vector2 dir, float radius, float swingDuration, Color color, float flipSign)
+    {
+        isPlaying = true;
+        timer = 0f;
+        duration = Mathf.Max(0.05f, swingDuration);
+        outerRadius = Mathf.Max(0.4f, radius);
+        baseColor = color;
+
+        float angleDeg = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
+        slashObj.transform.localPosition = new Vector3(localOffset.x, localOffset.y, 0f);
+        slashObj.transform.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
+        slashObj.transform.localScale = new Vector3(1f, flipSign >= 0f ? 1f : -1f, 1f);
+
+        meshRenderer.enabled = true;
+        UpdateMesh(0f);
+    }
+
+    public void Hide()
+    {
+        isPlaying = false;
+        if (meshRenderer != null)
+            meshRenderer.enabled = false;
+    }
+
+    public void Tick(float deltaTime, Vector2 localOffset)
+    {
+        if (!isPlaying) return;
+
+        slashObj.transform.localPosition = new Vector3(localOffset.x, localOffset.y, 0f);
+
+        timer += deltaTime;
+        float progress = Mathf.Clamp01(timer / duration);
+
+        if (progress >= 1f)
+        {
+            Hide();
+            return;
+        }
+
+        UpdateMesh(progress);
+    }
+
+    private void UpdateMesh(float progress)
+    {
+        float halfArcRad = (arcAngle * 0.5f) * Mathf.Deg2Rad;
+        float innerRadius = outerRadius * innerRadiusRatio;
+
+        // Schnelles Aufziehen (0 -> 0.45), danach zieht der Schweif nach und blendet aus
+        float head = Mathf.Clamp01(progress / 0.45f);
+        float tail = Mathf.Clamp01((progress - 0.25f) / 0.75f);
+        float globalFade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.45f) / 0.55f));
+
+        for (int i = 0; i <= arcSegments; i++)
+        {
+            float u = (float)i / arcSegments;
+            // Sichtbares Fenster entlang des Bogens
+            float uClamped = Mathf.Lerp(tail, head, u);
+            float angle = Mathf.Lerp(-halfArcRad, halfArcRad, uClamped);
+
+            float cos = Mathf.Cos(angle);
+            float sin = Mathf.Sin(angle);
+
+            // Sichel-Form: an beiden Enden spitz, in der Mitte dick
+            float crescent = Mathf.Sin(u * Mathf.PI);
+            float rOuter = outerRadius;
+            float rInner = Mathf.Lerp(outerRadius, innerRadius, crescent);
+
+            int vIdx = i * 2;
+            vertices[vIdx] = new Vector3(cos * rInner, sin * rInner, 0f);
+            vertices[vIdx + 1] = new Vector3(cos * rOuter, sin * rOuter, 0f);
+
+            // Außenkante hell & knackig, Innenkante weich auslaufend
+            float outerAlpha = baseColor.a * globalFade * Mathf.Clamp01(crescent * 1.6f);
+            float innerAlpha = outerAlpha * 0.12f;
+
+            Color outerCol = Color.Lerp(baseColor, Color.white, 0.35f);
+            outerCol.a = outerAlpha;
+
+            Color innerCol = baseColor;
+            innerCol.a = innerAlpha;
+
+            colors[vIdx] = innerCol;
+            colors[vIdx + 1] = outerCol;
+        }
+
+        mesh.vertices = vertices;
+        mesh.colors = colors;
+        mesh.RecalculateBounds();
+    }
+}
+</file>
+
+<file path="Slime/SlimeSlashVisual.cs.meta">
+fileFormatVersion: 2
+guid: 005d47555cd90874b85797f2b783ce69
 </file>
 
 <file path="Slime/SlimeState.cs">
@@ -2704,17 +4085,16 @@ public class SlimeVisuals : MonoBehaviour
             meshDeformer.TriggerSquashStretch(scaleX, scaleY);
     }
 
-    public void UpdateVisuals(float invincibilityTimer)
+    public void UpdateVisuals(float invincibilityTimer, bool isBlobActive = false)
     {
         transform.rotation = Quaternion.identity;
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
 
         bool isFloating = abilities != null && abilities.IsBalloonFloating;
-        bool isBall = abilities != null && (abilities.IsBallMode || abilities.IsWhipBallVisual);
+        bool isBall = abilities != null && (abilities.IsBallMode || abilities.IsRamAttacking);
         bool isGrounded = motor.IsGrounded;
         bool justLanded = isGrounded && !wasGrounded;
 
-        // Nähe zur 90°-Innen-Ecke (0 = weit weg, 1 = direkt in der Ecke)
         float innerCornerProximity = 0f;
         bool hasInnerCorner = isGrounded && !motor.IsOnOuterCorner && motor.HasInnerCornerVisual;
         if (hasInnerCorner)
@@ -2748,7 +4128,6 @@ public class SlimeVisuals : MonoBehaviour
             }
             else if (hasInnerCorner && innerCornerProximity > 0.01f)
             {
-                // Stufenloses Eindrehen auf die 45°-Diagonale schon vor und noch nach dem Flächenwechsel
                 Vector2 cornerBisector = (motor.InnerCornerNormalA + motor.InnerCornerNormalB).normalized;
                 desiredVisualNormal = Vector2.Lerp(motor.CurrentSurfaceNormal, cornerBisector, innerCornerProximity).normalized;
             }
@@ -2759,7 +4138,6 @@ public class SlimeVisuals : MonoBehaviour
             float halfColHeight = motor.BoxCollider.size.y * 0.5f;
             Vector2 targetOffset = (Vector2)motor.BoxCollider.offset - desiredVisualNormal * (halfColHeight - 0.28f);
 
-            // Versteckte Rotation: Beim Landen aus der Luft an Wand/Decke sofort snappen + breit klatschen
             float angleDiff = Quaternion.Angle(visualTransform.rotation, targetRot);
             if (justLanded && angleDiff > 35f)
             {
@@ -2782,7 +4160,7 @@ public class SlimeVisuals : MonoBehaviour
             currentBallRollAngle = visualTransform.eulerAngles.z;
         }
 
-        // 2. Daten inklusive Außen- & Innen-Ecken-Geometrie ans Mesh übergeben
+        // 2. Mesh-Deformation
         if (meshDeformer != null)
         {
             float localSpeedX = isGrounded
@@ -2798,6 +4176,12 @@ public class SlimeVisuals : MonoBehaviour
             else if (isBall)
             {
                 targetScaleMult = (data != null && data.ballModeScaleMultiplier > 0.5f) ? data.ballModeScaleMultiplier : 0.88f;
+            }
+
+            if (isBlobActive)
+            {
+                float shrink = (data != null && data.blobShrinkScaleMultiplier > 0.3f) ? data.blobShrinkScaleMultiplier : 0.80f;
+                targetScaleMult *= shrink;
             }
 
             meshDeformer.UpdateDeformation(
@@ -2839,467 +4223,277 @@ fileFormatVersion: 2
 guid: 378c1cf68c25f574fb4c423cba6e2d3a
 </file>
 
-<file path="Slime/SlimeWhipState.cs">
+<file path="Slime/SlimeWhipAttack.cs">
+using System.Collections.Generic;
 using UnityEngine;
 
-public class SlimeWhipState : SlimeState
+public class SlimeWhipAttack : MonoBehaviour
 {
-    private enum WhipPhase
+    private const float HalfArcCos = 0.2588f; // cos(75°) -> entspricht exakt 150° Halbkreis
+
+    private SlimeController controller;
+    private SlimeData data;
+
+    private bool isActive;
+    private float timer;
+    private float totalDuration;
+    private float attackRange;
+    private Vector2 attackDir;
+    private float flipSign = 1f;
+
+    private readonly HashSet<Collider2D> hitEnemies = new HashSet<Collider2D>();
+
+    public bool IsActive => isActive;
+
+    public void Initialize(SlimeController slimeController, SlimeData slimeData)
     {
-        Extending,
-        RetractingMiss,
-        PullingToSurface,
-        PullingToEnemy,
-        EnemyHitstop
+        controller = slimeController;
+        data = slimeData;
     }
 
-    private WhipPhase phase;
-    private Vector2 aimDirection;
-    private Vector2 whipDirection;
-    private Vector2 targetPoint;
-    private float targetDistance;
-    private float currentLength;
-    private float phaseTimer;
-
-    private bool hitEnemy;
-    private bool hitSurface;
-    private Collider2D enemyCollider;
-    private IDamageable enemyDamageable;
-
-    public bool IsPulling => phase == WhipPhase.PullingToSurface || phase == WhipPhase.PullingToEnemy;
-    public bool WasGroundedOnEnter { get; private set; }
-
-    public SlimeWhipState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
-        : base(controller, stateMachine, data) { }
-
-    public override void Enter()
+    public void HandleInput()
     {
-        Abilities.IsBalloonFloating = false;
-        Abilities.IsWhipBallVisual = false;
+        if (controller == null || isActive) return;
 
-        WasGroundedOnEnter = Motor.IsGrounded;
-        aimDirection = Get4WayAimDirection();
-        whipDirection = aimDirection;
-
-        phase = WhipPhase.Extending;
-        currentLength = 0f;
-        phaseTimer = 0f;
-        hitEnemy = false;
-        hitSurface = false;
-        enemyCollider = null;
-        enemyDamageable = null;
-
-        EvaluateTarget();
-
-        Motor.Velocity = Vector2.zero;
-        controller.WhipVisual?.Show(GetOrigin(), GetOrigin());
-    }
-
-    public override void Exit()
-    {
-        Abilities.ConsumeWhip();
-        Abilities.IsWhipBallVisual = false;
-        controller.SetAttackInvincibility(false);
-        controller.WhipVisual?.Hide();
-    }
-
-    public override void FrameUpdate()
-    {
-        phaseTimer += Time.deltaTime;
-        Vector2 origin = GetOrigin();
-
-        switch (phase)
+        if (controller.Input.HasBufferedAttack && controller.Abilities.CanUseWhipAttack())
         {
-            case WhipPhase.Extending:
-            {
-                float extendSpeed = (data != null && data.whipExtendSpeed > 1f) ? data.whipExtendSpeed : 42f;
-                currentLength = Mathf.MoveTowards(currentLength, targetDistance, extendSpeed * Time.deltaTime);
-                controller.WhipVisual?.UpdateLine(origin, origin + whipDirection * currentLength);
+            controller.Input.ConsumeAttackBuffer();
 
-                if (currentLength >= targetDistance - 0.01f)
-                    OnReachTarget();
-                break;
-            }
-
-            case WhipPhase.RetractingMiss:
-            {
-                float retractSpeed = (data != null && data.whipRetractSpeed > 1f) ? data.whipRetractSpeed : 48f;
-                currentLength = Mathf.MoveTowards(currentLength, 0f, retractSpeed * Time.deltaTime);
-                controller.WhipVisual?.UpdateLine(origin, origin + whipDirection * currentLength);
-
-                if (currentLength <= 0.02f)
-                {
-                    if (WasGroundedOnEnter && Motor.IsGrounded)
-                        stateMachine.ChangeState(controller.GroundedState);
-                    else
-                        stateMachine.ChangeState(controller.AirborneState);
-                }
-                break;
-            }
-
-            case WhipPhase.PullingToSurface:
-            {
-                controller.WhipVisual?.UpdateLine(origin, targetPoint);
-
-                // Optionaler Sprung-Abbruch während des Heranziehens
-                if (phaseTimer > 0.05f && Input.HasBufferedJump)
-                {
-                    controller.ConsumeJumpBuffer();
-                    float jumpVel = data != null ? data.jumpVelocity : 13.5f;
-                    Motor.Velocity = new Vector2(Motor.Velocity.x * 0.65f, jumpVel);
-                    stateMachine.ChangeState(controller.AirborneState);
-                    return;
-                }
-
-                float maxPull = (data != null && data.whipMaxPullDuration > 0.1f) ? data.whipMaxPullDuration : 0.45f;
-                if (phaseTimer >= maxPull || Vector2.Distance(origin, targetPoint) <= 0.35f)
-                {
-                    stateMachine.ChangeState(controller.AirborneState);
-                }
-                break;
-            }
-
-            case WhipPhase.PullingToEnemy:
-            {
-                if (enemyCollider == null)
-                {
-                    stateMachine.ChangeState(controller.AirborneState);
-                    return;
-                }
-
-                Vector2 enemyCenter = enemyCollider.bounds.center;
-                controller.WhipVisual?.UpdateLine(origin, enemyCenter);
-
-                Vector2 closestPoint = enemyCollider.ClosestPoint(origin);
-                float distToSurface = Vector2.Distance(origin, closestPoint);
-                float hitRadius = (Motor.BoxCollider != null ? Motor.BoxCollider.size.x * 0.5f : 0.35f) + 0.15f;
-
-                if (distToSurface <= hitRadius)
-                {
-                    ExecuteEnemyImpact(origin, enemyCenter);
-                    return;
-                }
-
-                float maxPull = (data != null && data.whipMaxPullDuration > 0.1f) ? data.whipMaxPullDuration : 0.45f;
-                if (phaseTimer >= maxPull)
-                {
-                    stateMachine.ChangeState(controller.AirborneState);
-                }
-                break;
-            }
-
-            case WhipPhase.EnemyHitstop:
-            {
-                float hitstop = (data != null && data.whipHitstopDuration >= 0f) ? data.whipHitstopDuration : 0.055f;
-                if (phaseTimer >= hitstop)
-                    ExecuteEnemyRebound();
-                break;
-            }
+            if (TryResolveDirection(out Vector2 dir))
+                StartSlash(dir);
         }
     }
 
-    public override void PhysicsUpdate()
+    public void Cancel()
     {
-        if (phase == WhipPhase.PullingToSurface)
+        isActive = false;
+        hitEnemies.Clear();
+        controller?.SlashVisual?.Hide();
+    }
+
+    public void Tick(float deltaTime)
+    {
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        controller.SlashVisual?.Tick(deltaTime, localOffset);
+
+        if (!isActive) return;
+
+        timer += deltaTime;
+        if (timer >= totalDuration)
         {
-            Vector2 toTarget = targetPoint - GetOrigin();
-            float pullSpeed = (data != null && data.whipPullSpeed > 1f) ? data.whipPullSpeed : 22f;
-            Motor.Velocity = toTarget.sqrMagnitude > 0.001f ? toTarget.normalized * pullSpeed : Vector2.zero;
+            isActive = false;
+            return;
         }
-        else if (phase == WhipPhase.PullingToEnemy && enemyCollider != null)
-        {
-            Vector2 toEnemy = (Vector2)enemyCollider.bounds.center - GetOrigin();
-            float enemyPullSpeed = (data != null && data.whipEnemyPullSpeed > 1f) ? data.whipEnemyPullSpeed : 26f;
-            Motor.Velocity = toEnemy.sqrMagnitude > 0.001f ? toEnemy.normalized * enemyPullSpeed : Vector2.zero;
-        }
+
+        // Aktives Trefferfenster während der ersten 65 % des Schwungs
+        if (timer <= totalDuration * 0.65f)
+            CheckArcEnemyHits();
+    }
+
+    private void StartSlash(Vector2 dir)
+    {
+        isActive = true;
+        timer = 0f;
+        attackDir = dir;
+        flipSign = -flipSign;
+        hitEnemies.Clear();
+
+        float ext = (data != null && data.whipExtendDuration > 0.02f) ? data.whipExtendDuration : 0.08f;
+        float ret = (data != null && data.whipRetractDuration > 0.02f) ? data.whipRetractDuration : 0.08f;
+        totalDuration = ext + ret;
+        attackRange = (data != null && data.whipAttackRange > 0.5f) ? data.whipAttackRange : 2.2f;
+
+        controller.Abilities.ConsumeWhipAttack();
+
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        Color slashColor = data != null ? data.whipColor : new Color(1f, 0.55f, 0.78f, 0.95f);
+        controller.SlashVisual?.Play(localOffset, dir, attackRange, totalDuration, slashColor, flipSign);
+
+        // Sofort im ersten Frame prüfen, damit sich der Schlag super direkt anfühlt
+        CheckArcEnemyHits();
+
+        if (Mathf.Abs(dir.x) > 0.5f)
+            controller.Visuals.ApplySquashAndStretch(1.18f, 0.86f);
         else
-        {
-            Motor.Velocity = Vector2.zero;
-        }
+            controller.Visuals.ApplySquashAndStretch(0.86f, 1.18f);
     }
 
-    private void EvaluateTarget()
+    private void CheckArcEnemyHits()
     {
-        Vector2 origin = GetOrigin();
-        float range = (data != null && data.whipRange > 0.5f) ? data.whipRange : 5.5f;
-        float wallRadius = (data != null && data.whipCastRadius > 0.02f) ? data.whipCastRadius : 0.22f;
-        float enemyAssistRadius = (data != null && data.whipEnemyAssistRadius > 0.05f) ? data.whipEnemyAssistRadius : 0.75f;
-
         LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+        if (enemyMask.value == 0) return;
+
+        Vector2 origin = GetOrigin();
         LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        int damage = (data != null && data.whipAttackDamage > 0) ? data.whipAttackDamage : 1;
 
-        // 1. Zuerst großzügig nach Gegnern in Zielrichtung suchen (Aim-Assist)
-        RaycastHit2D[] enemyHits = Physics2D.CircleCastAll(origin, enemyAssistRadius, whipDirection, range, enemyMask);
-        Collider2D bestEnemy = null;
-        IDamageable bestDamageable = null;
-        float bestEnemyScore = float.MaxValue;
+        Collider2D[] hits = Physics2D.OverlapCircleAll(origin, attackRange, enemyMask);
+        bool hitAnythingNew = false;
 
-        foreach (var hit in enemyHits)
+        foreach (var col in hits)
         {
-            if (hit.collider == null || hit.collider.gameObject == controller.gameObject)
+            if (col == null || col.gameObject == controller.gameObject)
                 continue;
 
-            Vector2 enemyCenter = hit.collider.bounds.center;
-            Vector2 toEnemy = enemyCenter - origin;
-            float dist = toEnemy.magnitude;
+            if (hitEnemies.Contains(col))
+                continue;
 
-            // Gegner muss wirklich vor uns in der gewählten Richtung liegen (nicht hinter uns)
-            if (dist > range + 0.35f || Vector2.Dot(toEnemy.normalized, whipDirection) < 0.55f)
+            Vector2 closest = col.ClosestPoint(origin);
+            Vector2 toTarget = closest - origin;
+            float dist = toTarget.magnitude;
+
+            // Prüfen, ob der Gegner im 150°-Halbkreis vor dem Slime liegt
+            if (dist > 0.05f && Vector2.Dot(toTarget / dist, attackDir) < HalfArcCos)
                 continue;
 
             // Keine Wand zwischen Slime und Gegner?
-            RaycastHit2D wallBlock = Physics2D.Linecast(origin, enemyCenter, solidMask);
-            if (wallBlock.collider != null && wallBlock.collider != hit.collider)
+            RaycastHit2D wallBlock = Physics2D.Linecast(origin, closest, solidMask);
+            if (wallBlock.collider != null && wallBlock.collider != col)
                 continue;
 
-            // Bevorzugt Gegner, die möglichst nah an der exakten Ziellinie & nah dran sind
-            float perpOffset = Mathf.Abs(Vector2.Dot(toEnemy, new Vector2(-whipDirection.y, whipDirection.x)));
-            float score = dist + perpOffset * 1.5f;
+            hitEnemies.Add(col);
+            hitAnythingNew = true;
 
-            if (score < bestEnemyScore)
-            {
-                bestEnemyScore = score;
-                bestEnemy = hit.collider;
-                bestDamageable = hit.collider.GetComponentInParent<IDamageable>();
-            }
+            IDamageable damageable = col.GetComponentInParent<IDamageable>();
+            damageable?.TakeDamage(damage, attackDir);
         }
 
-        if (bestEnemy != null)
+        if (hitAnythingNew)
+            ApplyHitRecoil();
+    }
+
+    private void ApplyHitRecoil()
+    {
+        // Pogo-Bounce bei Treffer nach unten in der Luft
+        if (!controller.Motor.IsGrounded && attackDir.y < -0.5f)
         {
-            hitEnemy = true;
-            enemyCollider = bestEnemy;
-            enemyDamageable = bestDamageable;
-            targetPoint = bestEnemy.bounds.center;
-
-            // Peitschen-Richtung für das Ausfahren leicht auf den Gegner einschnappen
-            Vector2 toTarget = targetPoint - origin;
-            if (toTarget.sqrMagnitude > 0.001f)
-                whipDirection = toTarget.normalized;
-
-            targetDistance = Mathf.Max(0.1f, toTarget.magnitude);
+            float pogoVel = (data != null && data.whipPogoUpVelocity > 1f) ? data.whipPogoUpVelocity : 13.5f;
+            controller.Motor.Velocity = new Vector2(controller.Motor.Velocity.x, pogoVel);
+            controller.Abilities.ResetAllCharges();
+            controller.Visuals.ApplySquashAndStretch(0.8f, 1.24f);
             return;
         }
 
-        // 2. Kein Gegner im Zielkorridor -> präzise nach Wänden/Flächen suchen
-        RaycastHit2D[] wallHits = Physics2D.CircleCastAll(origin, wallRadius, whipDirection, range, solidMask);
-        float closestDist = range;
-        RaycastHit2D bestWall = default;
-        bool foundWall = false;
-
-        foreach (var hit in wallHits)
+        // Leichter seitlicher Rückstoß (nicht an Wand/Decke)
+        if (Mathf.Abs(attackDir.x) > 0.5f && (!controller.Motor.IsGrounded || controller.Motor.EffectiveSurfaceNormal.y > 0.5f))
         {
-            if (hit.collider == null || hit.collider.gameObject == controller.gameObject)
-                continue;
-
-            if (hit.distance <= 0.02f && Vector2.Dot(hit.normal, whipDirection) > -0.25f)
-                continue;
-
-            if (hit.distance < closestDist)
-            {
-                closestDist = hit.distance;
-                bestWall = hit;
-                foundWall = true;
-            }
-        }
-
-        if (!foundWall)
-        {
-            targetDistance = range;
-            targetPoint = origin + whipDirection * range;
-            return;
-        }
-
-        bool isSticky = !Motor.IsNonStickyCollider(bestWall.collider);
-        hitSurface = isSticky && bestWall.distance > 0.35f;
-        targetPoint = bestWall.point;
-        targetDistance = Mathf.Max(0.1f, bestWall.distance);
-    }
-
-    private void OnReachTarget()
-    {
-        phaseTimer = 0f;
-
-        if (hitEnemy && enemyCollider != null)
-        {
-            if (Motor.IsGrounded)
-                Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
-
-            // Visueller Flummi-Modus + Schutz vor Kontakt-Schaden beim Heranziehen
-            Abilities.IsWhipBallVisual = true;
-            controller.SetAttackInvincibility(true);
-
-            phase = WhipPhase.PullingToEnemy;
-            Visuals.ApplySquashAndStretch(0.8f, 1.2f);
-        }
-        else if (hitSurface)
-        {
-            if (Motor.IsGrounded)
-                Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
-
-            phase = WhipPhase.PullingToSurface;
-            Visuals.ApplySquashAndStretch(0.85f, 1.18f);
-        }
-        else
-        {
-            phase = WhipPhase.RetractingMiss;
+            float recoil = (data != null && data.whipSideRecoilSpeed >= 0f) ? data.whipSideRecoilSpeed : 3.5f;
+            controller.Motor.Velocity = new Vector2(-attackDir.x * recoil, controller.Motor.Velocity.y);
         }
     }
 
-    private void ExecuteEnemyImpact(Vector2 origin, Vector2 enemyCenter)
+    private bool TryResolveDirection(out Vector2 resolvedDir)
     {
-        Vector2 impactDir = (enemyCenter - origin).sqrMagnitude > 0.001f
-            ? (enemyCenter - origin).normalized
-            : whipDirection;
-
-        int damage = (data != null && data.whipDamage > 0) ? data.whipDamage : 1;
-        enemyDamageable?.TakeDamage(damage, impactDir);
-
-        Motor.Velocity = Vector2.zero;
-        Visuals.ApplySquashAndStretch(1.38f, 0.68f);
-        controller.WhipVisual?.Hide();
-
-        phase = WhipPhase.EnemyHitstop;
-        phaseTimer = 0f;
-    }
-
-    private void ExecuteEnemyRebound()
-    {
-        float backSpeed = (data != null && data.whipReboundBackSpeed > 0f) ? data.whipReboundBackSpeed : 8.5f;
-        float upVel = (data != null && data.whipReboundUpVelocity > 0f) ? data.whipReboundUpVelocity : 8.0f;
-        float pogoVel = (data != null && data.whipPogoUpVelocity > 0f) ? data.whipPogoUpVelocity : 14.5f;
-        float graceTime = (data != null && data.whipPostHitInvincibility > 0f) ? data.whipPostHitInvincibility : 0.25f;
-
-        Vector2 reboundVel;
-        bool isPogo = false;
-
-        if (Mathf.Abs(aimDirection.x) > 0.5f)
-        {
-            // Seitlicher Treffer -> flacher Rückprall-Bogen nach hinten/oben
-            reboundVel = new Vector2(-aimDirection.x * backSpeed, upVel);
-        }
-        else if (aimDirection.y < -0.5f)
-        {
-            // Treffer nach unten (Pogo) -> eigener, hoher Bounce
-            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.65f : 4.5f);
-            reboundVel = new Vector2(moveX, pogoVel);
-            isPogo = true;
-        }
-        else
-        {
-            // Treffer nach oben -> sanfter Rückprall nach unten
-            float moveX = Input.MoveInput.x * (data != null ? data.moveSpeed * 0.5f : 3.5f);
-            reboundVel = new Vector2(moveX, -upVel * 0.35f);
-        }
-
-        // Luft-Fähigkeiten (Dash/Schweben) bei Treffer auffrischen
-        Abilities.ResetAllCharges();
-        controller.GrantPostAttackInvincibility(graceTime);
-
-        Motor.Velocity = reboundVel;
-        Visuals.ApplySquashAndStretch(0.75f, 1.28f);
-
-        if (isPogo)
-            controller.AirborneState.SkipNextJumpCut();
-
-        stateMachine.ChangeState(controller.AirborneState);
-    }
-
-    private Vector2 Get4WayAimDirection()
-    {
-        Vector2 aim = Input.RawAimInput;
-        Vector2 dir;
-
+        Vector2 aim = controller.Input.RawAimInput;
         if (aim.sqrMagnitude > 0.04f)
         {
             if (Mathf.Abs(aim.y) > Mathf.Abs(aim.x))
-                dir = new Vector2(0f, Mathf.Sign(aim.y));
+                resolvedDir = new Vector2(0f, Mathf.Sign(aim.y));
             else
-                dir = new Vector2(Mathf.Sign(aim.x), 0f);
+                resolvedDir = new Vector2(Mathf.Sign(aim.x), 0f);
         }
         else
         {
-            Vector2 facing = Abilities.LastFacingDirection;
+            Vector2 facing = controller.Abilities.LastFacingDirection;
             if (Mathf.Abs(facing.y) > Mathf.Abs(facing.x))
-                dir = new Vector2(0f, Mathf.Sign(facing.y));
+                resolvedDir = new Vector2(0f, Mathf.Sign(facing.y));
             else
-                dir = new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
+                resolvedDir = new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
         }
 
-        // Wenn am Boden/Wand/Decke direkt IN die eigene Haftfläche gezielt wird -> entlang der Blickrichtung ausweichen
-        if (Motor.IsGrounded && Vector2.Dot(dir, Motor.EffectiveSurfaceNormal) < -0.5f)
+        // Direkt IN die eigene Haftfläche -> nichts passiert
+        if (controller.Motor.IsGrounded)
         {
-            Vector2 n = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
-            if (Mathf.Abs(n.y) > 0.5f)
-                dir = new Vector2(Abilities.LastFacingDirection.x >= 0f ? 1f : -1f, 0f);
-            else
-                dir = new Vector2(0f, Abilities.LastFacingDirection.y >= 0f ? 1f : -1f);
+            Vector2 normal = controller.Motor.SnapToCardinal(controller.Motor.EffectiveSurfaceNormal);
+            if (Vector2.Dot(resolvedDir, normal) < -0.5f)
+                return false;
         }
 
-        return dir;
+        return true;
     }
 
     private Vector2 GetOrigin()
     {
-        return (Vector2)controller.transform.position + (Motor.BoxCollider != null ? Motor.BoxCollider.offset : Vector2.zero);
+        return (Vector2)controller.transform.position
+             + (controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero);
     }
 }
 </file>
 
-<file path="Slime/SlimeWhipState.cs.meta">
+<file path="Slime/SlimeWhipAttack.cs.meta">
 fileFormatVersion: 2
-guid: 4c75421b284e42441b1e867c1dd020c6
+guid: cba899d924ae313478b77961e4ca9644
 </file>
 
-<file path="Slime/SlimeWhipVisual.cs">
+<file path="Slime/SlimeWhipAttackVisual.cs">
 using UnityEngine;
 
-public class SlimeWhipVisual : MonoBehaviour
+public class SlimeWhipAttackVisual : MonoBehaviour
 {
-    [Header("Optik (Prototyp)")]
-    [SerializeField] private Color whipColor = new Color(1f, 0.45f, 0.72f, 0.95f);
-    [SerializeField] private float startWidth = 0.16f;
-    [SerializeField] private float endWidth = 0.08f;
-    [SerializeField] private int sortingOrder = 4;
+    [Header("Peitschen-Optik")]
+    [SerializeField] private int segmentCount = 14;
+    [SerializeField] private int sortingOrder = 5;
 
     private LineRenderer lineRenderer;
 
     private void Awake()
     {
-        lineRenderer = GetComponent<LineRenderer>();
-        if (lineRenderer == null)
-            lineRenderer = gameObject.AddComponent<LineRenderer>();
+        // Eigenes Child-Objekt, damit es keinen Konflikt mit dem LineRenderer von SlimeGrappleVisual gibt
+        GameObject lineObj = new GameObject("WhipAttackLine");
+        lineObj.transform.SetParent(transform, false);
 
-        lineRenderer.positionCount = 2;
+        lineRenderer = lineObj.AddComponent<LineRenderer>();
+        lineRenderer.positionCount = segmentCount;
         lineRenderer.useWorldSpace = true;
-        lineRenderer.startWidth = startWidth;
-        lineRenderer.endWidth = endWidth;
         lineRenderer.numCapVertices = 6;
+        lineRenderer.numCornerVertices = 4;
         lineRenderer.sortingOrder = sortingOrder;
 
-        if (lineRenderer.sharedMaterial == null)
-        {
-            Shader spriteShader = Shader.Find("Sprites/Default");
-            if (spriteShader != null)
-                lineRenderer.material = new Material(spriteShader);
-        }
+        // Breite Basis -> dünner Schaft -> leichte Tropfen-Spitze
+        AnimationCurve widthCurve = new AnimationCurve(
+            new Keyframe(0.0f, 0.28f),
+            new Keyframe(0.25f, 0.14f),
+            new Keyframe(0.75f, 0.08f),
+            new Keyframe(0.92f, 0.15f),
+            new Keyframe(1.0f, 0.04f)
+        );
+        lineRenderer.widthCurve = widthCurve;
 
-        lineRenderer.startColor = whipColor;
-        lineRenderer.endColor = whipColor;
+        Shader spriteShader = Shader.Find("Sprites/Default");
+        if (spriteShader != null)
+            lineRenderer.material = new Material(spriteShader);
+
         lineRenderer.enabled = false;
     }
 
-    public void Show(Vector2 startPos, Vector2 tipPos)
+    public void Show(Color color)
     {
         if (lineRenderer == null) return;
+        lineRenderer.positionCount = segmentCount;
+        lineRenderer.startColor = color;
+        lineRenderer.endColor = color;
         lineRenderer.enabled = true;
-        UpdateLine(startPos, tipPos);
     }
 
-    public void UpdateLine(Vector2 startPos, Vector2 tipPos)
+    public void UpdateWhip(Vector2 origin, Vector2 dir, float currentLength, float waveAmplitude, float wavePhase, float crackStraighten)
     {
         if (lineRenderer == null || !lineRenderer.enabled) return;
-        lineRenderer.SetPosition(0, new Vector3(startPos.x, startPos.y, 0f));
-        lineRenderer.SetPosition(1, new Vector3(tipPos.x, tipPos.y, 0f));
+
+        if (lineRenderer.positionCount != segmentCount)
+            lineRenderer.positionCount = segmentCount;
+
+        Vector2 perp = new Vector2(-dir.y, dir.x);
+        float amp = waveAmplitude * (1f - crackStraighten);
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+            float envelope = Mathf.Sin(t * Mathf.PI);
+            float wave = Mathf.Sin(t * Mathf.PI * 2.2f - wavePhase) * amp * envelope;
+
+            Vector2 pos = origin + dir * (currentLength * t) + perp * wave;
+            lineRenderer.SetPosition(i, new Vector3(pos.x, pos.y, 0f));
+        }
     }
 
     public void Hide()
@@ -3310,9 +4504,9 @@ public class SlimeWhipVisual : MonoBehaviour
 }
 </file>
 
-<file path="Slime/SlimeWhipVisual.cs.meta">
+<file path="Slime/SlimeWhipAttackVisual.cs.meta">
 fileFormatVersion: 2
-guid: 4a1fe7392cf21564f89b45284fea9d5f
+guid: 3398fac438ee8064a893096b8295300f
 </file>
 
 <file path="Slime/TestEnemy.cs">

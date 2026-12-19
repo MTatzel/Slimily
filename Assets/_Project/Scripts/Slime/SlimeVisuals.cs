@@ -45,11 +45,10 @@ public class SlimeVisuals : MonoBehaviour
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
 
         bool isFloating = abilities != null && abilities.IsBalloonFloating;
-        bool isBall = abilities != null && abilities.IsBallMode;
+        bool isBall = abilities != null && (abilities.IsBallMode || abilities.IsRamAttacking);
         bool isGrounded = motor.IsGrounded;
         bool justLanded = isGrounded && !wasGrounded;
 
-        // Nähe zur 90°-Innen-Ecke (0 = weit weg, 1 = direkt in der Ecke)
         float innerCornerProximity = 0f;
         bool hasInnerCorner = isGrounded && !motor.IsOnOuterCorner && motor.HasInnerCornerVisual;
         if (hasInnerCorner)
@@ -115,7 +114,7 @@ public class SlimeVisuals : MonoBehaviour
             currentBallRollAngle = visualTransform.eulerAngles.z;
         }
 
-        // 2. Daten inklusive Außen- & Innen-Ecken-Geometrie ans Mesh übergeben
+        // 2. Mesh-Deformation
         if (meshDeformer != null)
         {
             float localSpeedX = isGrounded

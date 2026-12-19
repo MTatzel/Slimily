@@ -15,6 +15,8 @@ public class SlimeMotor : MonoBehaviour
     public Vector2 Velocity { get; set; }
     public bool IsGrounded { get; set; }
     public bool HitWall { get; private set; }
+    public bool HitSurface { get; private set; }
+    public Vector2 LastHitNormal { get; private set; }
     public Vector2 TargetSurfaceNormal { get; set; } = Vector2.up;
     public Vector2 CurrentSurfaceNormal { get; set; } = Vector2.up;
 
@@ -193,6 +195,8 @@ public class SlimeMotor : MonoBehaviour
         HasInnerCornerVisual = false;
         IsGrounded = false;
         HitWall = false;
+        HitSurface = false;
+        LastHitNormal = Vector2.zero;
         IsInInnerCornerPocket = false;
         InnerCornerAdjacentNormal = Vector2.zero;
 
@@ -307,6 +311,8 @@ public class SlimeMotor : MonoBehaviour
                         TargetSurfaceNormal = hitWallNormal;
                         CurrentSurfaceNormal = hitWallNormal;
                         HitWall = true;
+                        HitSurface = true;
+                        LastHitNormal = hitWallNormal;
                         IsInInnerCornerPocket = true;
                         InnerCornerAdjacentNormal = currentNormal;
                         innerCornerSlowdownTimer = (data != null && data.innerCornerSlowdownDuration > 0f) ? data.innerCornerSlowdownDuration : 0.05f;
@@ -317,6 +323,8 @@ public class SlimeMotor : MonoBehaviour
                     else
                     {
                         HitWall = true;
+                        HitSurface = true;
+                        LastHitNormal = hitWallNormal;
                         Velocity = Vector2.zero;
                         remainingMove = 0f;
                         break;
@@ -484,6 +492,7 @@ public class SlimeMotor : MonoBehaviour
         Vector2 impactVelocity = Velocity;
         bool isBall = abilities != null && abilities.IsBallMode;
         bool isDashing = abilities != null && abilities.IsDashing;
+        bool isRamming = abilities != null && abilities.IsRamAttacking;
 
         // 1. Vertikale Kollision (Boden / Decke)
         if (Mathf.Abs(deltaMovement.y) > 0.0001f)
@@ -511,10 +520,20 @@ public class SlimeMotor : MonoBehaviour
                     return;
                 }
 
-                if (CanAttachTo(snappedNormal, hitCol) && (!isBall || snappedNormal.y > 0.5f))
-                    AttachToSurfaceFromAir(ref position, snappedNormal);
-                else
+                if (isRamming)
+                {
+                    HitSurface = true;
+                    LastHitNormal = snappedNormal;
                     Velocity = new Vector2(Velocity.x, 0f);
+                }
+                else if (CanAttachTo(snappedNormal, hitCol) && (!isBall || snappedNormal.y > 0.5f))
+                {
+                    AttachToSurfaceFromAir(ref position, snappedNormal);
+                }
+                else
+                {
+                    Velocity = new Vector2(Velocity.x, 0f);
+                }
             }
             else
             {
@@ -540,6 +559,8 @@ public class SlimeMotor : MonoBehaviour
                 Vector2 snappedNormal = SnapToCardinal(hitBuffer[validHitIndex].normal);
                 Collider2D hitCol = hitBuffer[validHitIndex].collider;
                 HitWall = true;
+                HitSurface = true;
+                LastHitNormal = snappedNormal;
 
                 if (ShouldElasticBounce(snappedNormal, impactVelocity, isBall, isDashing))
                 {
@@ -549,8 +570,8 @@ public class SlimeMotor : MonoBehaviour
                     return;
                 }
 
-                // In Kugel-Form klebt der Slime nicht an Wänden, sondern rutscht ab
-                if (!isBall && CanAttachTo(snappedNormal, hitCol))
+                // In Kugel-Form oder beim Ramm-Angriff klebt der Slime nicht an Wänden
+                if (!isBall && !isRamming && CanAttachTo(snappedNormal, hitCol))
                     AttachToSurfaceFromAir(ref position, snappedNormal);
                 else
                     Velocity = new Vector2(0f, Velocity.y);
@@ -792,6 +813,7 @@ public class SlimeMotor : MonoBehaviour
             }
         }
     }
+
     private void UpdateInnerCornerVisualData(Vector2 center, Vector2 surfaceNormal)
     {
         Vector2 tangent = new Vector2(surfaceNormal.y, -surfaceNormal.x);
@@ -835,6 +857,7 @@ public class SlimeMotor : MonoBehaviour
         InnerCornerNormalB = bestNormal;
         HasInnerCornerVisual = true;
     }
+
     public void TeleportTo(Vector2 targetCenter, bool attachToSurface = false, Vector2 surfaceNormal = default)
     {
         ClearCornerState();

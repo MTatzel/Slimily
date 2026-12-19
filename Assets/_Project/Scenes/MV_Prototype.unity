@@ -1089,6 +1089,8 @@ MonoBehaviour:
   scaleStiffness: 130
   scaleDamping: 11
   balloonSplatStrength: 0.28
+  whipWidthFocus: 0.62
+  whipTipPinch: 0.78
   floatLeanMultiplier: 0.12
   balloonRoundness: 0.92
   ballRadiusMultiplier: 1.15

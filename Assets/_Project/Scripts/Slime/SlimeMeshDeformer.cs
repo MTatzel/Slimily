@@ -21,11 +21,8 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float maxForwardLean = 0.28f;
 
     [Header("Luft-Form & Wand-Klatscher (Versteckte Rotation)")]
-    [Tooltip("Wie rund der Slime in der Luft wird (versteckt die Drehung beim Wand-Aufprall)")]
     [Range(0f, 1f)] [SerializeField] private float airBlobRoundness = 0.65f;
-    [Tooltip("Wie stark er beim Klatschen an eine Wand/Decke breitgedrückt wird")]
     [Range(0.15f, 0.55f)] [SerializeField] private float wallSplatSquash = 0.42f;
-    [Tooltip("Wie schnell der Klatscher in die normale Wand-Form übergeht")]
     [SerializeField] private float splatMeltSpeed = 8f;
 
     [Header("Zustands-Übergänge (Weiches Morphen)")]
@@ -34,6 +31,12 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float scaleStiffness = 130f;
     [SerializeField] private float scaleDamping = 11f;
     [Range(0f, 0.5f)] [SerializeField] private float balloonSplatStrength = 0.25f;
+
+    [Header("Mesh-Peitsche (Direkte Verformung)")]
+    [Tooltip("Wie schmal der Bereich am Körper ist, der zur Peitsche ausgezogen wird")]
+    [Range(0.25f, 1.0f)] [SerializeField] private float whipWidthFocus = 0.62f;
+    [Tooltip("Wie stark sich die Peitsche zur Spitze hin verjüngt")]
+    [Range(0.2f, 0.95f)] [SerializeField] private float whipTipPinch = 0.78f;
 
     [Header("Ballon-Schweben & Flummi-Kugel")]
     [Range(0f, 0.5f)] [SerializeField] private float floatLeanMultiplier = 0.12f;
@@ -47,9 +50,7 @@ public class SlimeMeshDeformer : MonoBehaviour
     [SerializeField] private float idleBreathSpeed = 3.2f;
     [SerializeField] private float idleBreathAmount = 0.04f;
     [SerializeField] private float cornerRoundRadius = 0.18f;
-    [Tooltip("Zieht die Unterseite bündig in die 90°-Innen-Ecke hinein")]
     [Range(0f, 0.45f)] [SerializeField] private float innerCornerPull = 0.22f;
-    [Tooltip("Wie stark die eingedrückte Masse entlang von Boden/Wand weggleitet")]
     [Range(0f, 0.8f)] [SerializeField] private float innerCornerSlide = 0.35f;
 
     private Mesh _mesh;
@@ -73,7 +74,7 @@ public class SlimeMeshDeformer : MonoBehaviour
     private Vector2 _lastNormalB = Vector2.right;
     private float _smoothedCornerProgress = 0.5f;
 
-    // Innen-Ecken-Status (echte 90°-L-Projektion)
+    // Innen-Ecken-Status
     private float _innerActiveBlend = 0f;
     private float _innerPullBlend = 0f;
     private Vector2 _lastInnerVertex;
@@ -225,7 +226,12 @@ public class SlimeMeshDeformer : MonoBehaviour
         bool isBallMode,
         bool isFloating,
         float targetScaleMult,
-        float deltaTime)
+        float deltaTime,
+        Vector2 whipWorldDir = default,
+        float whipLength = 0f,
+        float whipWaveAmp = 0f,
+        float whipWavePhase = 0f,
+        float whipCrackStraighten = 0f)
     {
         if (_mesh == null || deltaTime <= 0.0001f) return;
 
@@ -259,7 +265,7 @@ public class SlimeMeshDeformer : MonoBehaviour
         _scaleVelocity += scaleForce * deltaTime;
         _currentScaleMult = Mathf.Max(0.5f, _currentScaleMult + _scaleVelocity * deltaTime);
 
-        // 5. Außen-Ecken-Übergang (etwas weicheres Ausblenden, damit die Kurve länger sichtbar bleibt)
+        // 5. Außen-Ecken-Übergang
         if (isOnOuterCorner && !isBallMode && !isFloating)
         {
             float clampedProg = Mathf.Clamp01(cornerProgress);
@@ -280,7 +286,7 @@ public class SlimeMeshDeformer : MonoBehaviour
             _wasOnOuterCorner = false;
         }
 
-        // 6. Innen-Ecken-Übergang (aktive L-Projektion)
+        // 6. Innen-Ecken-Übergang
         bool useInner = hasInnerCorner && !isOnOuterCorner && !isBallMode && !isFloating;
         if (useInner)
         {
@@ -296,7 +302,19 @@ public class SlimeMeshDeformer : MonoBehaviour
             _innerPullBlend = Mathf.Lerp(_innerPullBlend, 0f, 1f - Mathf.Exp(-14f * deltaTime));
         }
 
-        // 7. Vertices berechnen
+        // 7. Peitschen-Richtung in lokale Mesh-Koordinaten umrechnen
+        bool hasMeshWhip = whipLength > 0.05f && whipWorldDir.sqrMagnitude > 0.01f;
+        Vector2 localWhipDir = Vector2.zero;
+        Vector2 localWhipPerp = Vector2.zero;
+        float activeWaveAmp = whipWaveAmp * (1f - whipCrackStraighten);
+        if (hasMeshWhip)
+        {
+            Vector3 localDir3 = transform.InverseTransformDirection(new Vector3(whipWorldDir.x, whipWorldDir.y, 0f));
+            localWhipDir = new Vector2(localDir3.x, localDir3.y).normalized;
+            localWhipPerp = new Vector2(-localWhipDir.y, localWhipDir.x);
+        }
+
+        // 8. Vertices berechnen
         float idleWeight = Mathf.Clamp01(1f - Mathf.Max(_currentBallBlend, _currentFloatBlend));
         float breath = Mathf.Sin(Time.time * idleBreathSpeed) * idleBreathAmount * idleWeight;
         float totalStretch = Mathf.Clamp(_currentStretch + breath, -0.58f, 0.58f);
@@ -373,7 +391,44 @@ public class SlimeMeshDeformer : MonoBehaviour
 
             Vector3 finalLocalPos = new Vector3(x * _currentScaleMult, y * _currentScaleMult, 0f);
 
-            // D) 90°-Schmiegen um Außen-Ecken
+            // D) Direkte Mesh-Peitsche: zieht die Angriffsseite als schwingenden Tentakel heraus
+            if (hasMeshWhip)
+            {
+                Vector2 local2D = new Vector2(finalLocalPos.x, finalLocalPos.y);
+                float along = Vector2.Dot(local2D, localWhipDir);
+                float across = Vector2.Dot(local2D, localWhipPerp);
+
+                float dirExtent = Mathf.Abs(localWhipDir.x) * halfW + Mathf.Abs(localWhipDir.y) * halfH;
+                float perpExtent = Mathf.Abs(localWhipPerp.x) * halfW + Mathf.Abs(localWhipPerp.y) * halfH;
+
+                if (along > 0f && dirExtent > 0.05f)
+                {
+                    float tAlong = Mathf.Clamp01(along / (dirExtent * _currentScaleMult));
+                    float tAcross = Mathf.Abs(across) / Mathf.Max(0.05f, perpExtent * _currentScaleMult);
+
+                    // Nur der mittlere Bereich der Angriffsseite zieht sich als Peitsche raus
+                    float widthMask = Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(tAcross / whipWidthFocus));
+                    float stretchCurve = Mathf.Pow(tAlong, 2.2f) * widthMask;
+
+                    if (stretchCurve > 0.001f)
+                    {
+                        float extraDist = Mathf.Max(0f, whipLength - dirExtent * _currentScaleMult) * stretchCurve;
+                        float wave = Mathf.Sin(stretchCurve * Mathf.PI * 2.2f - whipWavePhase)
+                                   * activeWaveAmp
+                                   * Mathf.Sin(stretchCurve * Mathf.PI);
+
+                        local2D += localWhipDir * extraDist;
+                        local2D += localWhipPerp * wave;
+                        // Zur Spitze hin verjüngen
+                        local2D -= localWhipPerp * (across * stretchCurve * whipTipPinch);
+
+                        finalLocalPos.x = local2D.x;
+                        finalLocalPos.y = local2D.y;
+                    }
+                }
+            }
+
+            // E) 90°-Schmiegen um Außen-Ecken
             if (_cornerWrapBlend > 0.001f && !isBallMode && !isFloating)
             {
                 float s = (x * _currentScaleMult) * sideSign + cornerShift;
@@ -394,7 +449,7 @@ public class SlimeMeshDeformer : MonoBehaviour
                 finalLocalPos = Vector3.Lerp(finalLocalPos, wrappedLocalPos, _cornerWrapBlend);
             }
 
-            // E) 90°-Falten in Innen-Ecken (bündig an Boden & Wand, kein Clipping)
+            // F) 90°-Falten in Innen-Ecken
             if (_innerActiveBlend > 0.001f && _cornerWrapBlend < 0.5f && !isBallMode && !isFloating)
             {
                 Vector3 worldPos3 = transform.TransformPoint(finalLocalPos);
@@ -403,14 +458,12 @@ public class SlimeMeshDeformer : MonoBehaviour
                 float d1 = Vector2.Dot(rel, _lastInnerNormalA);
                 float d2 = Vector2.Dot(rel, _lastInnerNormalB);
 
-                // Unterseite sanft in die 90°-Spitze ziehen, damit keine Luftlücke bleibt
                 float bottomWeight = (1f - vNorm) * (1f - vNorm);
                 float centerWeight = 1f - Mathf.Abs(uNorm) * 0.45f;
                 float pull = innerCornerPull * _innerPullBlend * bottomWeight * centerWeight;
                 d1 -= pull;
                 d2 -= pull;
 
-                // Symmetrisches Falten entlang beider Flächen (verhindert Wand-Clipping)
                 float pen1 = Mathf.Max(0f, -d1);
                 float pen2 = Mathf.Max(0f, -d2);
                 d1 = Mathf.Max(0f, d1) + Mathf.Max(0f, pen2 - pen1) * innerCornerSlide;

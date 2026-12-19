@@ -127,4 +127,26 @@ public class SlimeData : ScriptableObject
     public float blobEnemyPogoUpVelocity = 12.5f;
     public float blobHitInvincibility = 0.3f;
     [Range(0.5f, 1f)] public float blobShrinkScaleMultiplier = 0.80f;
+    [Header("Flummi-Ramm-Angriff (Viereck / 4-Wege)")]
+    public float ramAttackSpeed = 16.5f;
+    public float ramAttackDuration = 0.13f;
+    public float ramAttackEndSpeed = 4.5f;
+    public float ramAttackCooldown = 0.22f;
+    public int ramAttackDamage = 1;
+    public float ramEnemyBounceBackSpeed = 7.5f;
+    public float ramEnemyBounceUpVelocity = 9.0f;
+    public float ramEnemyPogoUpVelocity = 13.5f;
+    public float ramWallBounceSpeed = 5.5f;
+    public float ramPostHitInvincibility = 0.25f;
+    [Header("Schleim-Peitsche (Normal-Angriff)")]
+    public float whipAttackRange = 3.2f;
+    public float whipAttackRadius = 0.28f;
+    public float whipExtendDuration = 0.09f;
+    public float whipRetractDuration = 0.09f;
+    public float whipAttackCooldown = 0.24f;
+    public int whipAttackDamage = 1;
+    public float whipPogoUpVelocity = 13.5f;
+    public float whipSideRecoilSpeed = 3.5f;
+    public float whipWaveAmplitude = 0.22f;
+    public Color whipColor = new Color(0.45f, 1f, 0.72f, 1f);
 }

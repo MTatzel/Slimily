@@ -17,6 +17,8 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
+    public SlimeWhipAttack WhipAttack { get; private set; }
+    public SlimeSlashVisual SlashVisual { get; private set; }
     public SlimeBlobController BlobController { get; private set; }
     public SlimeGrappleVisual GrappleVisual { get; private set; }
 
@@ -24,6 +26,7 @@ public class SlimeController : MonoBehaviour
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
+    public SlimeRamAttackState RamAttackState { get; private set; }
     public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
@@ -41,6 +44,8 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
+        WhipAttack = GetComponent<SlimeWhipAttack>() ?? gameObject.AddComponent<SlimeWhipAttack>();
+        SlashVisual = GetComponent<SlimeSlashVisual>() ?? gameObject.AddComponent<SlimeSlashVisual>();
         BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
         GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
@@ -48,12 +53,14 @@ public class SlimeController : MonoBehaviour
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
+        WhipAttack.Initialize(this, data);
         BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
+        RamAttackState = new SlimeRamAttackState(this, StateMachine, data);
         GrappleState = new SlimeGrappleState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
@@ -80,6 +87,7 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
+        if (WhipAttack != null) WhipAttack.Cancel();
         if (BlobController != null) BlobController.ClearActiveBlob();
     }
 
@@ -101,9 +109,30 @@ public class SlimeController : MonoBehaviour
             attackInvincibilityTimer -= Time.deltaTime;
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
-            BlobController.HandleInput();
+        {
+            // 1. Halbkreis-Slash (Viereck / X) – blockiert Bewegung nicht
+            WhipAttack.HandleInput();
+
+            // 2. Flummi-Ramm-Angriff (R1 / RB)
+            if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
+            {
+                Input.ConsumeRamBuffer();
+                if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
+                {
+                    WhipAttack.Cancel();
+                    RamAttackState.Prepare(dir, keepGrounded);
+                    StateMachine.ChangeState(RamAttackState);
+                }
+            }
+            else
+            {
+                // 3. Blob (L2) & Platztausch (Kreis / B)
+                BlobController.HandleInput();
+            }
+        }
 
         StateMachine.Update();
+        WhipAttack.Tick(Time.deltaTime);
         Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
     }
 
@@ -111,6 +140,7 @@ public class SlimeController : MonoBehaviour
     {
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
+                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded)
                               || (StateMachine.CurrentState == GrappleState && !GrappleState.IsPulling && GrappleState.WasGroundedOnEnter);
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
     }

@@ -26,10 +26,10 @@ public class SlimeBlobController : MonoBehaviour
             return;
         }
 
-        // 2. Blob schießen (Viereck/X, J, Linksklick)
-        if (controller.Input.HasBufferedAttack && controller.Abilities.CanUseBlob(controller.Motor.IsGrounded))
+        // 2. Blob schießen (L2/LT, Q)
+        if (controller.Input.HasBufferedBlob && controller.Abilities.CanUseBlob(controller.Motor.IsGrounded))
         {
-            controller.Input.ConsumeAttackBuffer();
+            controller.Input.ConsumeBlobBuffer();
             ShootBlob();
         }
     }
@@ -118,12 +118,10 @@ public class SlimeBlobController : MonoBehaviour
         ActiveBlob = null;
         blob.OnHitEnemy -= HandleBlobHitEnemy;
 
-        // 1. Schaden austeilen
         int damage = (data != null && data.blobDamage > 0) ? data.blobDamage : 1;
         IDamageable damageable = enemyCollider != null ? enemyCollider.GetComponentInParent<IDamageable>() : null;
         damageable?.TakeDamage(damage, travelDir);
 
-        // 2. Sichere Zielposition knapp vor dem Gegner berechnen (kein Steckenbleiben in Gegner oder Wand)
         Vector2 enemyCenter = enemyCollider != null ? (Vector2)enemyCollider.bounds.center : hitPoint;
         Vector2 awayDir = hitPoint - enemyCenter;
         awayDir = awayDir.sqrMagnitude > 0.001f ? awayDir.normalized : -travelDir.normalized;
@@ -136,7 +134,6 @@ public class SlimeBlobController : MonoBehaviour
         if (wallBlock.collider != null)
             targetPos = wallBlock.point + wallBlock.normal * (slimeExtent + 0.02f);
 
-        // 3. Kleinen Rückprall berechnen
         float backSpeed = (data != null && data.blobEnemyBounceBackSpeed > 0f) ? data.blobEnemyBounceBackSpeed : 6.5f;
         float upVel = (data != null && data.blobEnemyBounceUpVelocity > 0f) ? data.blobEnemyBounceUpVelocity : 9.5f;
         float pogoVel = (data != null && data.blobEnemyPogoUpVelocity > 0f) ? data.blobEnemyPogoUpVelocity : 12.5f;
@@ -144,25 +141,21 @@ public class SlimeBlobController : MonoBehaviour
         Vector2 bounceVel;
         if (travelDir.y < -0.55f)
         {
-            // Von oben getroffen -> sauberer Aufwärts-Bounce
             float moveX = controller.Input.MoveInput.x * (data != null ? data.moveSpeed * 0.6f : 4.5f);
             bounceVel = new Vector2(moveX, pogoVel);
         }
         else if (travelDir.y > 0.55f)
         {
-            // Von unten getroffen -> sanft nach unten weg
             float moveX = controller.Input.MoveInput.x * (data != null ? data.moveSpeed * 0.5f : 3.5f);
             bounceVel = new Vector2(moveX, -upVel * 0.35f);
         }
         else
         {
-            // Seitlich / diagonal getroffen -> kleiner Bogen weg vom Gegner
             float pushSign = Mathf.Abs(travelDir.x) > 0.1f ? -Mathf.Sign(travelDir.x) : Mathf.Sign(awayDir.x);
             if (Mathf.Abs(pushSign) < 0.1f) pushSign = -1f;
             bounceVel = new Vector2(pushSign * backSpeed, upVel);
         }
 
-        // 4. Teleportieren, Schutzzeit geben & Luft-Charges (ohne neuen Luft-Blob) auffrischen
         float invincibility = (data != null && data.blobHitInvincibility > 0f) ? data.blobHitInvincibility : 0.3f;
         controller.GrantAttackInvincibility(invincibility);
 

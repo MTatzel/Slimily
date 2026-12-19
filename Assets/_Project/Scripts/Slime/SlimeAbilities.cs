@@ -9,6 +9,8 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
+    public bool canWhipAttack = true;
+    public bool canRamAttack = true;
     public bool canBlob = true;
     public bool canGrapple = false;
 
@@ -20,12 +22,15 @@ public class SlimeAbilities : MonoBehaviour
     public float RemainingFloatTime { get; private set; }
     public float DashCooldownTimer { get; private set; }
     public float BallModeSwitchCooldownTimer { get; private set; }
+    public float WhipAttackCooldownTimer { get; private set; }
+    public float RamAttackCooldownTimer { get; private set; }
     public float BlobCooldownTimer { get; private set; }
     public float GrappleCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
     public bool IsBalloonFloating { get; set; }
+    public bool IsRamAttacking { get; set; }
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -44,6 +49,12 @@ public class SlimeAbilities : MonoBehaviour
 
         if (BallModeSwitchCooldownTimer > 0f)
             BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
+
+        if (WhipAttackCooldownTimer > 0f)
+            WhipAttackCooldownTimer = Mathf.Max(0f, WhipAttackCooldownTimer - deltaTime);
+
+        if (RamAttackCooldownTimer > 0f)
+            RamAttackCooldownTimer = Mathf.Max(0f, RamAttackCooldownTimer - deltaTime);
 
         if (BlobCooldownTimer > 0f)
             BlobCooldownTimer = Mathf.Max(0f, BlobCooldownTimer - deltaTime);
@@ -106,9 +117,6 @@ public class SlimeAbilities : MonoBehaviour
         RemainingAirBlobs = 1;
     }
 
-    /// <summary>
-    /// Frischt nach einem Luft-Tausch Dash/Schweben/Sprünge auf, sperrt aber weitere Luft-Blobs bis zur Landung.
-    /// </summary>
     public void RefreshChargesAfterBlobSwap()
     {
         ResetMovementCharges();
@@ -129,7 +137,6 @@ public class SlimeAbilities : MonoBehaviour
         IsBalloonFloating = false;
     }
 
-    // --- Kugel-Form / Rollen ---
     public float GetCurrentMoveSpeed()
     {
         if (data == null) return 7.5f;
@@ -169,6 +176,22 @@ public class SlimeAbilities : MonoBehaviour
         RemainingFloatTime = Mathf.Max(0f, RemainingFloatTime - deltaTime);
         if (RemainingFloatTime <= 0f)
             IsBalloonFloating = false;
+    }
+
+    // --- Peitsche (Normal-Angriff) ---
+    public bool CanUseWhipAttack() => canWhipAttack && WhipAttackCooldownTimer <= 0f;
+
+    public void ConsumeWhipAttack()
+    {
+        WhipAttackCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.24f;
+    }
+
+    // --- Flummi-Ramm-Angriff ---
+    public bool CanUseRamAttack() => canRamAttack && RamAttackCooldownTimer <= 0f;
+
+    public void ConsumeRamAttack()
+    {
+        RamAttackCooldownTimer = (data != null && data.ramAttackCooldown >= 0f) ? data.ramAttackCooldown : 0.22f;
     }
 
     // --- Schleim-Blob ---
