@@ -20,6 +20,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [Header("Faust (Punch)")]
     [SerializeField] private float punchArmScale = 0.30f;
     [SerializeField] private float punchFistScale = 0.82f;
+    [SerializeField] private float fistWallPaddingFactor = 0.25f;
 
     [Header("Spritzer (Droplets)")]
     [SerializeField] private int dropletCount = 4;
@@ -142,7 +143,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         punchWillPull = willPull;
         punchExtendTime = Mathf.Max(0.03f, extendTime);
         punchWallPoint = wallPoint;
-        punchWallNormal = wallNormal;
+        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
 
         SetNodesEnabled(true);
         UpdatePunch((Vector2)transform.position + localOffset, 0f);
@@ -153,10 +154,10 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         currentMode = VisualMode.PunchPull;
         SetNodesEnabled(true);
 
-        Vector2 toAnchor = anchorPoint - origin;
-        float dist = toAnchor.magnitude;
-        Vector2 dir = dist > 0.001f ? toAnchor / dist : attackDir;
-        Vector2 perp = new Vector2(-dir.y, dir.x);
+        // Faust exakt vor der Wand positionieren und flach daran kleben lassen
+        float wallOffset = punchFistScale * fistWallPaddingFactor;
+        Vector2 surfaceFistPos = anchorPoint + punchWallNormal * wallOffset;
+        Vector2 wallTangent = new Vector2(-punchWallNormal.y, punchWallNormal.x);
 
         for (int i = 0; i < segmentCount; i++)
         {
@@ -164,21 +165,20 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
             if (i < segmentCount - 3)
             {
-                Vector2 pos = Vector2.Lerp(origin, anchorPoint, t);
+                Vector2 pos = Vector2.Lerp(origin, surfaceFistPos, t);
                 nodes[i].position = new Vector3(pos.x, pos.y, 0f);
                 float armWidth = Mathf.Lerp(punchArmScale * 1.2f, punchArmScale * 0.85f, t);
                 nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
             }
             else
             {
-                // Faust klebt flach an der Wand
                 int fistIdx = i - (segmentCount - 3);
                 Vector2 offset = fistIdx == 0 ? Vector2.zero
-                               : fistIdx == 1 ? perp * 0.11f
-                               : -perp * 0.11f;
+                               : fistIdx == 1 ? wallTangent * 0.17f
+                               : -wallTangent * 0.17f;
 
-                nodes[i].position = new Vector3(anchorPoint.x + offset.x, anchorPoint.y + offset.y, 0f);
-                float scale = fistIdx == 0 ? punchFistScale * 0.95f : punchFistScale * 0.72f;
+                nodes[i].position = new Vector3(surfaceFistPos.x + offset.x, surfaceFistPos.y + offset.y, 0f);
+                float scale = fistIdx == 0 ? punchFistScale * 0.88f : punchFistScale * 0.68f;
                 nodes[i].localScale = new Vector3(scale, scale, 1f);
             }
         }
@@ -297,12 +297,10 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         float reach;
         if (punchWillPull)
         {
-            // Direkt bis zur Wand ausfahren und dort kleben bleiben
             reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / punchExtendTime));
         }
         else if (progress < 0.22f)
         {
-            // Bei Wandtreffer kein Überschwingen durch die Wand hindurch
             float maxReach = punchHitWall ? 1.0f : 1.06f;
             reach = Mathf.SmoothStep(0f, maxReach, progress / 0.22f);
         }
@@ -316,8 +314,16 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.52f) / 0.48f);
         }
 
-        float currentLen = maxRange * reach;
-        Vector2 fistPos = origin + attackDir * currentLen;
+        // Zielpunkt: bei Wandtreffer exakt um den Faust-Radius VOR der Wand stoppen
+        Vector2 targetTip = punchHitWall
+            ? punchWallPoint + punchWallNormal * (punchFistScale * fistWallPaddingFactor)
+            : origin + attackDir * maxRange;
+
+        Vector2 fistPos = Vector2.Lerp(origin, targetTip, reach);
+
+        // Splat-Faktor: je näher an der Wand, desto flacher drückt sich die Faust breit
+        float wallSplat = punchHitWall ? Mathf.InverseLerp(0.70f, 1.0f, reach) : 0f;
+        Vector2 spreadAxis = punchHitWall ? new Vector2(-punchWallNormal.y, punchWallNormal.x) : perpDir;
 
         for (int i = 0; i < segmentCount; i++)
         {
@@ -325,7 +331,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
             if (i < segmentCount - 3)
             {
-                Vector2 pos = origin + attackDir * (currentLen * t);
+                Vector2 pos = Vector2.Lerp(origin, fistPos, t);
                 nodes[i].position = new Vector3(pos.x, pos.y, 0f);
                 float armWidth = Mathf.Lerp(punchArmScale * 1.25f, punchArmScale * 0.75f, t) * Mathf.Clamp01(reach * 1.5f);
                 nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
@@ -333,12 +339,17 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             else
             {
                 int fistIdx = i - (segmentCount - 3);
+                float sideSpread = Mathf.Lerp(0.09f, 0.18f, wallSplat);
+                float backOffset = Mathf.Lerp(0.05f, 0.0f, wallSplat);
+
                 Vector2 offset = fistIdx == 0 ? Vector2.zero
-                               : fistIdx == 1 ? perpDir * 0.09f - attackDir * 0.05f
-                               : -perpDir * 0.09f - attackDir * 0.05f;
+                               : fistIdx == 1 ? spreadAxis * sideSpread - attackDir * backOffset
+                               : -spreadAxis * sideSpread - attackDir * backOffset;
 
                 nodes[i].position = new Vector3(fistPos.x + offset.x, fistPos.y + offset.y, 0f);
-                float fistBoost = fistIdx == 0 ? punchFistScale : punchFistScale * 0.78f;
+                float fistBoost = fistIdx == 0
+                    ? Mathf.Lerp(punchFistScale, punchFistScale * 0.88f, wallSplat)
+                    : Mathf.Lerp(punchFistScale * 0.78f, punchFistScale * 0.72f, wallSplat);
                 float scale = fistBoost * Mathf.Clamp01(reach * 1.3f);
                 nodes[i].localScale = new Vector3(scale, scale, 1f);
             }

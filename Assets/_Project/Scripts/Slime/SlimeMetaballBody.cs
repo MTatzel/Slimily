@@ -8,6 +8,12 @@ public class SlimeMetaballBody : MonoBehaviour
     [SerializeField] private float height = 0.65f;
     [SerializeField] private float nodeBaseScale = 0.86f;
 
+    [Header("Wand-Clamping & Splat (kein Durchclippen)")]
+    [Tooltip("Leer lassen = automatisch alle festen Layer außer Slime/Liquid")]
+    [SerializeField] private LayerMask wallCollisionMask;
+    [SerializeField] private float nodeWallPaddingFactor = 0.28f;
+    [SerializeField] private float wallSplatSpread = 0.45f;
+
     [Header("Pudding-Feder (Squash & Stretch)")]
     [SerializeField] private float stretchStiffness = 175f;
     [SerializeField] private float stretchDamping = 6.5f;
@@ -40,6 +46,9 @@ public class SlimeMetaballBody : MonoBehaviour
     private Vector3[] nodeWorldVel;
     private bool initializedWorldPos;
 
+    private int effectiveWallMask;
+    private Transform rootTransform;
+
     private float _currentStretch;
     private float _stretchVelocity;
     private float _currentLeanX;
@@ -68,7 +77,23 @@ public class SlimeMetaballBody : MonoBehaviour
 
     private void Awake()
     {
+        rootTransform = transform.root;
+        ResolveWallMask();
         BuildMetaballCluster();
+    }
+
+    private void ResolveWallMask()
+    {
+        if (wallCollisionMask.value != 0)
+        {
+            effectiveWallMask = wallCollisionMask.value;
+            return;
+        }
+
+        // Fallback: alles außer SlimeLiquid, Player, Enemy und Ignore Raycast
+        int ignore = LayerMask.GetMask(liquidLayerName, "Player", "Slime", "Enemy", "Ignore Raycast");
+        ignore |= (1 << rootTransform.gameObject.layer);
+        effectiveWallMask = ~ignore;
     }
 
     public static Material GetOrCreateAdditiveMaterial()
@@ -251,17 +276,17 @@ public class SlimeMetaballBody : MonoBehaviour
 
         float halfH = height * 0.5f;
 
-        // Außen-Ecken-Vorberechnung
         Vector2 outerTangentA = new Vector2(_lastNormalA.y, -_lastNormalA.x);
         float outerSideSign = Vector2.Dot(outerTangentA, _lastNormalB) >= 0f ? 1f : -1f;
         float cornerShift = (_smoothedCornerProgress - 0.5f) * (width * 0.72f);
 
-        // Innen-Ecken-Vorberechnung
         Vector2 innerTangentA = new Vector2(_lastInnerNormalA.y, -_lastInnerNormalA.x);
         float innerSideSign = Vector2.Dot(innerTangentA, -_lastInnerNormalB) >= 0f ? 1f : -1f;
         Vector2 centerRelInner = (Vector2)transform.position - _lastInnerVertex;
         float distFromWall = Vector2.Dot(centerRelInner, _lastInnerNormalB);
         float innerShift = -distFromWall + (width * 0.32f * _currentScaleMult);
+
+        Vector2 bodyCenterWorld = transform.position;
 
         for (int i = 0; i < nodes.Length; i++)
         {
@@ -276,11 +301,10 @@ public class SlimeMetaballBody : MonoBehaviour
             Vector2 roundPos = p.sqrMagnitude > 0.001f ? p.normalized * (width * 0.22f) : Vector2.zero;
             Vector2 localTarget = Vector2.Lerp(slimePos, roundPos, roundBlend) * _currentScaleMult;
 
-            // A) Außen-Ecke: rundes Umfließen ohne Delle am Rücken
+            // A) Außen-Ecke
             if (_cornerWrapBlend > 0.001f && !isBallMode && !isFloating)
             {
                 float s = localTarget.x * outerSideSign + cornerShift;
-                // Obere Punkte leicht zur Mitte ziehen, damit der Rücken nicht auseinanderreißt
                 s = Mathf.Lerp(s, cornerShift, heightWeight * 0.38f);
                 float h = Mathf.Max(0.02f, localTarget.y + halfH * _currentScaleMult);
 
@@ -296,13 +320,12 @@ public class SlimeMetaballBody : MonoBehaviour
                 localTarget = Vector2.Lerp(localTarget, new Vector2(wrappedLocal.x, wrappedLocal.y), _cornerWrapBlend);
             }
 
-            // B) Innen-Ecke: echte L-Form an Boden & Wand
+            // B) Innen-Ecke
             if (_innerActiveBlend > 0.001f && _cornerWrapBlend < 0.5f && !isBallMode && !isFloating)
             {
                 float s = localTarget.x * innerSideSign + innerShift;
                 float h = Mathf.Max(0.04f, localTarget.y + halfH * _currentScaleMult);
 
-                // s < 0 bleibt auf Fläche A (Boden), s > 0 klettert schon an Fläche B (Wand) hoch
                 Vector2 surfacePoint = _lastInnerVertex
                     + _lastInnerNormalB * Mathf.Max(0f, -s)
                     + _lastInnerNormalA * Mathf.Max(0f, s);
@@ -318,7 +341,7 @@ public class SlimeMetaballBody : MonoBehaviour
 
             Vector3 targetWorld = transform.TransformPoint(new Vector3(localTarget.x, localTarget.y, 0f));
 
-            // Welt-Feder für echtes Glibber-Wabbeln (auf Ecken gedämpft, damit nichts ruckelt)
+            // Welt-Feder für echtes Glibber-Wabbeln
             float cornerDamp = 1f - Mathf.Max(_cornerWrapBlend, _innerActiveBlend) * 0.75f;
             if (!initializedWorldPos || Vector3.Distance(nodeWorldPos[i], targetWorld) > 1.5f)
             {
@@ -346,15 +369,67 @@ public class SlimeMetaballBody : MonoBehaviour
                 }
             }
 
-            nodes[i].position = nodeWorldPos[i];
-
-            // An Außenecken den Rücken minimal voller machen -> null Dellen
             float cornerBoost = 1f + _cornerWrapBlend * heightWeight * 0.24f;
             float radius = nodeBaseScale * baseRadii[i] * _currentScaleMult * cornerBoost;
+
+            // C) Wand-Clamping & Splat: kein Punkt ragt in Wände, stattdessen flach verteilen
+            Vector2 clampedPos = ClampAndSplatAgainstWalls(bodyCenterWorld, nodeWorldPos[i], radius, i, ref nodeWorldVel[i]);
+            nodeWorldPos[i] = new Vector3(clampedPos.x, clampedPos.y, targetWorld.z);
+
+            nodes[i].position = nodeWorldPos[i];
             nodes[i].localScale = new Vector3(radius, radius, 1f);
         }
 
         initializedWorldPos = true;
+    }
+
+    private Vector2 ClampAndSplatAgainstWalls(Vector2 center, Vector2 desiredPos, float nodeScale, int nodeIndex, ref Vector3 vel)
+    {
+        Vector2 delta = desiredPos - center;
+        float dist = delta.magnitude;
+        if (dist < 0.001f) return desiredPos;
+
+        // Einheitlicher, sicherer Radius (immer kleiner als der BoxCollider), damit die Sohle komplett flach bleibt
+        float visRadius = Mathf.Min(nodeBaseScale * 0.78f * _currentScaleMult * nodeWallPaddingFactor, 0.20f);
+        Vector2 dir = delta / dist;
+
+        // CircleCast trifft auch bei schrägem Winkel (äußere Füße) exakt die Boden-/Wandkante
+        RaycastHit2D hit = Physics2D.CircleCast(center, visRadius, dir, dist, effectiveWallMask);
+        if (hit.collider == null || hit.collider.isTrigger || hit.collider.transform.root == rootTransform)
+            return desiredPos;
+
+        // hit.centroid ist die exakte Position, an der die Kugel die Wand berührt ohne einzudringen
+        Vector2 clamped = hit.centroid;
+        float penetration = Mathf.Max(0f, dist - hit.distance);
+
+        // Weiches seitliches Verteilen beim Aufprall
+        if (penetration > 0.001f && wallSplatSpread > 0.001f)
+        {
+            Vector2 tangent = new Vector2(-hit.normal.y, hit.normal.x);
+            float tangentDot = Vector2.Dot(delta, tangent);
+            float spreadFactor = Mathf.Clamp(tangentDot / 0.18f, -1f, 1f);
+
+            float slideDist = penetration * wallSplatSpread * Mathf.Abs(spreadFactor);
+            if (slideDist > 0.001f)
+            {
+                Vector2 slideDir = tangent * Mathf.Sign(spreadFactor);
+
+                RaycastHit2D slideHit = Physics2D.CircleCast(clamped, visRadius, slideDir, slideDist, effectiveWallMask);
+                if (slideHit.collider != null && !slideHit.collider.isTrigger && slideHit.collider.transform.root != rootTransform)
+                {
+                    slideDist = Mathf.Max(0f, slideHit.distance);
+                }
+
+                clamped += slideDir * slideDist;
+            }
+        }
+
+        // Geschwindigkeit in Richtung Wand abbremsen
+        float vn = Vector2.Dot(vel, hit.normal);
+        if (vn < 0f)
+            vel -= (Vector3)(hit.normal * vn);
+
+        return clamped;
     }
 
     public static Sprite GetOrCreateSoftCircleSprite()
