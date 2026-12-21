@@ -17,17 +17,15 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
-    public SlimeWhipAttack WhipAttack { get; private set; }
-    public SlimeSlashVisual SlashVisual { get; private set; }
+    public SlimeAttackController AttackController { get; private set; }
+    public SlimeMetaballAttackVisual AttackVisual { get; private set; }
     public SlimeBlobController BlobController { get; private set; }
-    public SlimeGrappleVisual GrappleVisual { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
     public SlimeRamAttackState RamAttackState { get; private set; }
-    public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
     public bool IsInvincible => invincibilityTimer > 0f || attackInvincibilityTimer > 0f;
@@ -44,16 +42,15 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
-        WhipAttack = GetComponent<SlimeWhipAttack>() ?? gameObject.AddComponent<SlimeWhipAttack>();
-        SlashVisual = GetComponent<SlimeSlashVisual>() ?? gameObject.AddComponent<SlimeSlashVisual>();
+        AttackController = GetComponent<SlimeAttackController>() ?? gameObject.AddComponent<SlimeAttackController>();
+        AttackVisual = GetComponent<SlimeMetaballAttackVisual>() ?? gameObject.AddComponent<SlimeMetaballAttackVisual>();
         BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
-        GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
-        WhipAttack.Initialize(this, data);
+        AttackController.Initialize(this, data);
         BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
@@ -61,7 +58,6 @@ public class SlimeController : MonoBehaviour
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
         RamAttackState = new SlimeRamAttackState(this, StateMachine, data);
-        GrappleState = new SlimeGrappleState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
         Motor.OnElasticBounce += HandleElasticBounce;
@@ -87,7 +83,7 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
-        if (WhipAttack != null) WhipAttack.Cancel();
+        if (AttackController != null) AttackController.Cancel();
         if (BlobController != null) BlobController.ClearActiveBlob();
     }
 
@@ -110,29 +106,29 @@ public class SlimeController : MonoBehaviour
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
         {
-            // 1. Halbkreis-Slash (Viereck / X) – blockiert Bewegung nicht
-            WhipAttack.HandleInput();
+            // 1. Basis-Angriff (Peitsche / Faust / Spucken – im Inspector umschaltbar)
+            AttackController.HandleInput();
 
-            // 2. Flummi-Ramm-Angriff (R1 / RB)
+            // 2. Flummi-Ramm-Angriff (R1 / RB / K)
             if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
             {
                 Input.ConsumeRamBuffer();
                 if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
                 {
-                    WhipAttack.Cancel();
+                    AttackController.Cancel();
                     RamAttackState.Prepare(dir, keepGrounded);
                     StateMachine.ChangeState(RamAttackState);
                 }
             }
             else
             {
-                // 3. Blob (L2) & Platztausch (Kreis / B)
+                // 3. Blob (L2 / Q) & Platztausch (Kreis / B / E)
                 BlobController.HandleInput();
             }
         }
 
         StateMachine.Update();
-        WhipAttack.Tick(Time.deltaTime);
+        AttackController.Tick(Time.deltaTime);
         Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
     }
 
@@ -140,8 +136,7 @@ public class SlimeController : MonoBehaviour
     {
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
-                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded)
-                              || (StateMachine.CurrentState == GrappleState && !GrappleState.IsPulling && GrappleState.WasGroundedOnEnter);
+                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded);
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
     }
 

@@ -50,12 +50,17 @@ public class SlimeBlobProjectile : MonoBehaviour
 
     private void SetupPrototypeVisual(SlimeData data)
     {
+        int liquidLayer = LayerMask.NameToLayer("SlimeLiquid");
+        if (liquidLayer != -1)
+            gameObject.layer = liquidLayer;
+
         var sr = gameObject.AddComponent<SpriteRenderer>();
-        sr.sprite = GetOrCreateCircleSprite();
-        sr.color = data != null ? data.blobColor : new Color(0.45f, 1f, 0.72f, 1f);
+        sr.sprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
+        sr.color = Color.white;
         sr.sortingOrder = 6;
 
-        float diameter = radius * 2f;
+        // Größer skalieren, weil der weiche Rand erst ab dem Shader-Threshold sichtbar wird
+        float diameter = radius * 4.5f;
         transform.localScale = new Vector3(diameter, diameter, 1f);
     }
 

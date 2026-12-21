@@ -1,0 +1,409 @@
+using UnityEngine;
+
+public class SlimeMetaballAttackVisual : MonoBehaviour
+{
+    private enum VisualMode { None, Whip, Punch, PunchPull }
+
+    [Header("Allgemein")]
+    [SerializeField] private string liquidLayerName = "SlimeLiquid";
+    [SerializeField] private int segmentCount = 16;
+
+    [Header("Peitsche (Whip)")]
+    [SerializeField] private float arcAngle = 185f;
+    [SerializeField] private float arcRoundness = 1.15f;
+    [SerializeField] private float whipBaseScale = 0.56f;
+    [SerializeField] private float whipTipScale = 0.64f;
+    [SerializeField] private float foreshorteningBoost = 1.38f;
+    [SerializeField] private float whipLag = 0.45f;
+    [SerializeField] private float waveStrength = 0.24f;
+
+    [Header("Faust (Punch)")]
+    [SerializeField] private float punchArmScale = 0.30f;
+    [SerializeField] private float punchFistScale = 0.82f;
+
+    [Header("Spritzer (Droplets)")]
+    [SerializeField] private int dropletCount = 4;
+    [SerializeField] private float dropletLifetime = 0.26f;
+
+    private Transform[] nodes;
+    private SpriteRenderer[] nodeRenderers;
+
+    private Transform spitNode;
+    private SpriteRenderer spitRenderer;
+    private Transform spitTailNode;
+    private SpriteRenderer spitTailRenderer;
+    private float spitVisualScale = 0.8f;
+
+    private Transform[] droplets;
+    private SpriteRenderer[] dropletRenderers;
+    private Vector2[] dropletVel;
+    private float[] dropletTimer;
+    private float[] dropletStartScale;
+
+    private VisualMode currentMode = VisualMode.None;
+    private bool dropletsSpawned;
+    private float timer;
+    private float duration;
+    private float maxRange;
+    private Vector2 attackDir;
+    private Vector2 perpDir;
+
+    // Wand-Treffer fürs Punch-Visual
+    private bool punchHitWall;
+    private bool punchWillPull;
+    private float punchExtendTime;
+    private Vector2 punchWallPoint;
+    private Vector2 punchWallNormal;
+
+    private void Awake()
+    {
+        BuildPool();
+    }
+
+    private void BuildPool()
+    {
+        int layer = LayerMask.NameToLayer(liquidLayerName);
+        if (layer == -1) layer = 0;
+
+        Sprite softSprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
+        Material addMat = SlimeMetaballBody.GetOrCreateAdditiveMaterial();
+
+        nodes = new Transform[segmentCount];
+        nodeRenderers = new SpriteRenderer[segmentCount];
+        for (int i = 0; i < segmentCount; i++)
+        {
+            nodes[i] = CreateNode($"AttackNode_{i}", layer, softSprite, addMat, 6, out nodeRenderers[i]);
+        }
+
+        spitNode = CreateNode("SpitProjectileNode", layer, softSprite, addMat, 6, out spitRenderer);
+        spitTailNode = CreateNode("SpitTailNode", layer, softSprite, addMat, 6, out spitTailRenderer);
+
+        droplets = new Transform[dropletCount];
+        dropletRenderers = new SpriteRenderer[dropletCount];
+        dropletVel = new Vector2[dropletCount];
+        dropletTimer = new float[dropletCount];
+        dropletStartScale = new float[dropletCount];
+        for (int i = 0; i < dropletCount; i++)
+        {
+            droplets[i] = CreateNode($"AttackDroplet_{i}", layer, softSprite, addMat, 6, out dropletRenderers[i]);
+        }
+    }
+
+    private Transform CreateNode(string nodeName, int layer, Sprite sprite, Material mat, int sortOrder, out SpriteRenderer sr)
+    {
+        GameObject obj = new GameObject(nodeName);
+        obj.layer = layer;
+        obj.transform.SetParent(transform, false);
+
+        sr = obj.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        if (mat != null) sr.sharedMaterial = mat;
+        sr.color = Color.white;
+        sr.sortingOrder = sortOrder;
+        sr.enabled = false;
+
+        return obj.transform;
+    }
+
+    public void PlayWhip(Vector2 localOffset, Vector2 dir, float radius, float swingDuration, float flipSign)
+    {
+        currentMode = VisualMode.Whip;
+        dropletsSpawned = false;
+        timer = 0f;
+        duration = Mathf.Max(0.12f, swingDuration);
+        maxRange = Mathf.Max(0.6f, radius);
+        attackDir = dir.normalized;
+        perpDir = new Vector2(-attackDir.y, attackDir.x) * (flipSign >= 0f ? 1f : -1f);
+
+        SetNodesEnabled(true);
+        UpdateWhip((Vector2)transform.position + localOffset, 0f);
+    }
+
+    public void PlayPunch(
+        Vector2 localOffset,
+        Vector2 dir,
+        float range,
+        float punchDuration,
+        bool hitWall = false,
+        Vector2 wallPoint = default,
+        Vector2 wallNormal = default,
+        bool willPull = false,
+        float extendTime = 0.055f)
+    {
+        currentMode = VisualMode.Punch;
+        dropletsSpawned = false;
+        timer = 0f;
+        duration = Mathf.Max(0.10f, punchDuration);
+        maxRange = Mathf.Max(0.18f, range);
+        attackDir = dir.normalized;
+        perpDir = new Vector2(-attackDir.y, attackDir.x);
+
+        punchHitWall = hitWall;
+        punchWillPull = willPull;
+        punchExtendTime = Mathf.Max(0.03f, extendTime);
+        punchWallPoint = wallPoint;
+        punchWallNormal = wallNormal;
+
+        SetNodesEnabled(true);
+        UpdatePunch((Vector2)transform.position + localOffset, 0f);
+    }
+
+    public void UpdatePunchPull(Vector2 origin, Vector2 anchorPoint)
+    {
+        currentMode = VisualMode.PunchPull;
+        SetNodesEnabled(true);
+
+        Vector2 toAnchor = anchorPoint - origin;
+        float dist = toAnchor.magnitude;
+        Vector2 dir = dist > 0.001f ? toAnchor / dist : attackDir;
+        Vector2 perp = new Vector2(-dir.y, dir.x);
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+
+            if (i < segmentCount - 3)
+            {
+                Vector2 pos = Vector2.Lerp(origin, anchorPoint, t);
+                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(punchArmScale * 1.2f, punchArmScale * 0.85f, t);
+                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+            }
+            else
+            {
+                // Faust klebt flach an der Wand
+                int fistIdx = i - (segmentCount - 3);
+                Vector2 offset = fistIdx == 0 ? Vector2.zero
+                               : fistIdx == 1 ? perp * 0.11f
+                               : -perp * 0.11f;
+
+                nodes[i].position = new Vector3(anchorPoint.x + offset.x, anchorPoint.y + offset.y, 0f);
+                float scale = fistIdx == 0 ? punchFistScale * 0.95f : punchFistScale * 0.72f;
+                nodes[i].localScale = new Vector3(scale, scale, 1f);
+            }
+        }
+    }
+
+    public void HideAttack()
+    {
+        currentMode = VisualMode.None;
+        SetNodesEnabled(false);
+    }
+
+    public void ShowSpit(Vector2 worldPos, float radius)
+    {
+        spitVisualScale = Mathf.Max(0.45f, radius * 4.2f);
+        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
+        spitNode.localScale = Vector3.one * spitVisualScale;
+        spitRenderer.enabled = true;
+
+        spitTailNode.position = spitNode.position;
+        spitTailNode.localScale = Vector3.one * (spitVisualScale * 0.65f);
+        spitTailRenderer.enabled = true;
+    }
+
+    public void UpdateSpit(Vector2 worldPos, Vector2 velocity)
+    {
+        if (!spitRenderer.enabled) return;
+        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
+
+        Vector2 backDir = velocity.sqrMagnitude > 0.1f ? -velocity.normalized : Vector2.left;
+        Vector2 tailPos = worldPos + backDir * (spitVisualScale * 0.22f);
+        spitTailNode.position = new Vector3(tailPos.x, tailPos.y, 0f);
+    }
+
+    public void HideSpit()
+    {
+        if (spitRenderer != null) spitRenderer.enabled = false;
+        if (spitTailRenderer != null) spitTailRenderer.enabled = false;
+    }
+
+    public void SpawnSpitSplash(Vector2 hitPoint, Vector2 hitNormal)
+    {
+        SpawnDroplets(hitPoint, hitNormal.sqrMagnitude > 0.1f ? hitNormal.normalized : Vector2.up, 3.5f, 7.0f);
+    }
+
+    public void Tick(float deltaTime, Vector2 localOffset)
+    {
+        UpdateDroplets(deltaTime);
+
+        if (currentMode == VisualMode.None || currentMode == VisualMode.PunchPull) return;
+
+        timer += deltaTime;
+        float progress = Mathf.Clamp01(timer / duration);
+
+        if (!punchWillPull && progress >= 1f)
+        {
+            HideAttack();
+            return;
+        }
+
+        Vector2 origin = (Vector2)transform.position + localOffset;
+        if (currentMode == VisualMode.Whip)
+            UpdateWhip(origin, progress);
+        else if (currentMode == VisualMode.Punch)
+            UpdatePunch(origin, progress);
+    }
+
+    private void UpdateWhip(Vector2 origin, float progress)
+    {
+        float halfArcRad = (arcAngle * 0.5f) * Mathf.Deg2Rad;
+        float extend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.18f));
+        float retract = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.72f) / 0.28f));
+        float lengthFactor = extend * retract;
+        float sweepP = Mathf.SmoothStep(0f, 1f, progress);
+
+        Vector2 tipPos = origin;
+        Vector2 tipDir = attackDir;
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+            float delayedP = Mathf.Clamp01((sweepP - t * whipLag) / Mathf.Max(0.1f, 1f - whipLag * 0.5f));
+            float angle = Mathf.Lerp(-halfArcRad, halfArcRad, delayedP);
+
+            float cos = Mathf.Cos(angle);
+            float sin = Mathf.Sin(angle);
+
+            Vector2 dirAtNode = (attackDir * cos + perpDir * (sin * arcRoundness)).normalized;
+            float currentDist = maxRange * lengthFactor * t;
+
+            float wave = Mathf.Sin(t * Mathf.PI * 1.4f - progress * 8f) * waveStrength * Mathf.Sin(t * Mathf.PI) * lengthFactor;
+            Vector2 nodePerp = new Vector2(-dirAtNode.y, dirAtNode.x);
+
+            Vector2 pos = origin + dirAtNode * currentDist + nodePerp * wave;
+            nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+
+            float depthScale = Mathf.Lerp(0.68f, foreshorteningBoost, Mathf.Clamp01(cos));
+            float profile = t < 0.76f
+                ? Mathf.Lerp(whipBaseScale, whipBaseScale * 0.55f, t / 0.76f)
+                : Mathf.Lerp(whipBaseScale * 0.55f, whipTipScale, (t - 0.76f) / 0.24f);
+
+            float finalScale = profile * depthScale * Mathf.Clamp01(lengthFactor * 1.4f);
+            nodes[i].localScale = new Vector3(finalScale, finalScale, 1f);
+
+            if (i == segmentCount - 1) { tipPos = pos; tipDir = dirAtNode; }
+        }
+
+        if (!dropletsSpawned && progress >= 0.48f)
+        {
+            dropletsSpawned = true;
+            SpawnDroplets(tipPos, (tipDir + perpDir * 0.6f).normalized, 4.0f, 7.5f);
+        }
+    }
+
+    private void UpdatePunch(Vector2 origin, float progress)
+    {
+        float reach;
+        if (punchWillPull)
+        {
+            // Direkt bis zur Wand ausfahren und dort kleben bleiben
+            reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / punchExtendTime));
+        }
+        else if (progress < 0.22f)
+        {
+            // Bei Wandtreffer kein Überschwingen durch die Wand hindurch
+            float maxReach = punchHitWall ? 1.0f : 1.06f;
+            reach = Mathf.SmoothStep(0f, maxReach, progress / 0.22f);
+        }
+        else if (progress < 0.52f)
+        {
+            float maxReach = punchHitWall ? 1.0f : 1.06f;
+            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.22f) / 0.30f);
+        }
+        else
+        {
+            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.52f) / 0.48f);
+        }
+
+        float currentLen = maxRange * reach;
+        Vector2 fistPos = origin + attackDir * currentLen;
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+
+            if (i < segmentCount - 3)
+            {
+                Vector2 pos = origin + attackDir * (currentLen * t);
+                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(punchArmScale * 1.25f, punchArmScale * 0.75f, t) * Mathf.Clamp01(reach * 1.5f);
+                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+            }
+            else
+            {
+                int fistIdx = i - (segmentCount - 3);
+                Vector2 offset = fistIdx == 0 ? Vector2.zero
+                               : fistIdx == 1 ? perpDir * 0.09f - attackDir * 0.05f
+                               : -perpDir * 0.09f - attackDir * 0.05f;
+
+                nodes[i].position = new Vector3(fistPos.x + offset.x, fistPos.y + offset.y, 0f);
+                float fistBoost = fistIdx == 0 ? punchFistScale : punchFistScale * 0.78f;
+                float scale = fistBoost * Mathf.Clamp01(reach * 1.3f);
+                nodes[i].localScale = new Vector3(scale, scale, 1f);
+            }
+        }
+
+        if (!dropletsSpawned && ((punchWillPull && timer >= punchExtendTime * 0.9f) || (!punchWillPull && progress >= 0.22f)))
+        {
+            dropletsSpawned = true;
+            Vector2 splashPos = punchHitWall ? punchWallPoint : fistPos;
+            Vector2 splashDir = punchHitWall ? punchWallNormal : attackDir;
+            SpawnDroplets(splashPos, splashDir, 4.0f, 7.5f);
+        }
+    }
+
+    private void SetNodesEnabled(bool state)
+    {
+        if (nodeRenderers == null) return;
+        for (int i = 0; i < nodeRenderers.Length; i++)
+            nodeRenderers[i].enabled = state;
+    }
+
+    private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed)
+    {
+        for (int i = 0; i < dropletCount; i++)
+        {
+            droplets[i].position = new Vector3(pos.x, pos.y, 0f);
+            dropletRenderers[i].enabled = true;
+            dropletTimer[i] = dropletLifetime * Random.Range(0.75f, 1.15f);
+
+            float angle = Random.Range(-55f, 55f) * Mathf.Deg2Rad;
+            Vector2 dir = new Vector2(
+                baseDir.x * Mathf.Cos(angle) - baseDir.y * Mathf.Sin(angle),
+                baseDir.x * Mathf.Sin(angle) + baseDir.y * Mathf.Cos(angle)
+            ).normalized;
+
+            dropletVel[i] = dir * Random.Range(minSpeed, maxSpeed);
+            dropletStartScale[i] = Random.Range(0.24f, 0.38f);
+            droplets[i].localScale = Vector3.one * dropletStartScale[i];
+        }
+    }
+
+    private void UpdateDroplets(float deltaTime)
+    {
+        if (droplets == null) return;
+
+        for (int i = 0; i < dropletCount; i++)
+        {
+            if (dropletTimer[i] <= 0f) continue;
+
+            dropletTimer[i] -= deltaTime;
+            if (dropletTimer[i] <= 0f)
+            {
+                dropletRenderers[i].enabled = false;
+                continue;
+            }
+
+            dropletVel[i] += Vector2.down * (14f * deltaTime);
+            Vector3 p = droplets[i].position;
+            p.x += dropletVel[i].x * deltaTime;
+            p.y += dropletVel[i].y * deltaTime;
+            droplets[i].position = p;
+
+            float lifeRatio = Mathf.Clamp01(dropletTimer[i] / dropletLifetime);
+            float scale = dropletStartScale[i] * lifeRatio;
+            droplets[i].localScale = new Vector3(scale, scale, 1f);
+        }
+    }
+}

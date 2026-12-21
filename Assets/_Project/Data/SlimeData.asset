@@ -56,11 +56,11 @@ MonoBehaviour:
   floatFallSpeed: 0.6
   floatBrakeAcceleration: 85
   balloonScaleMultiplier: 1.35
-  outerCornerSpeedMultiplier: 0.65
+  outerCornerSpeedMultiplier: 1
   outerCornerArcLength: 0.65
   outerCornerCurvePower: 0.82
   allowStoppingOnOuterCorners: 1
-  innerCornerSpeedMultiplier: 0.82
+  innerCornerSpeedMultiplier: 1
   innerCornerSlowdownDuration: 0.06
   innerCornerBlendDistance: 0.4
   groundLayer:
@@ -111,3 +111,13 @@ MonoBehaviour:
   ramEnemyPogoUpVelocity: 13.5
   ramWallBounceSpeed: 8
   ramPostHitInvincibility: 0.25
+  whipAttackRange: 1.8
+  whipAttackRadius: 0.28
+  whipExtendDuration: 0.14
+  whipRetractDuration: 0.16
+  whipAttackCooldown: 0.24
+  whipAttackDamage: 1
+  whipPogoUpVelocity: 13.5
+  whipSideRecoilSpeed: 3.5
+  whipWaveAmplitude: 0.22
+  whipColor: {r: 0.45, g: 1, b: 0.72, a: 1}

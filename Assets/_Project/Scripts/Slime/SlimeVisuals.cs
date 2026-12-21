@@ -6,7 +6,7 @@ public class SlimeVisuals : MonoBehaviour
     private SlimeAbilities abilities;
     private Transform visualTransform;
     private SlimeData data;
-    private SlimeMeshDeformer meshDeformer;
+    private SlimeMetaballBody meshDeformer;
 
     private float currentBallRollAngle = 0f;
     private bool wasGrounded = false;
@@ -19,9 +19,9 @@ public class SlimeVisuals : MonoBehaviour
         data = slimeData;
 
         if (visualTransform != null)
-            meshDeformer = visualTransform.GetComponent<SlimeMeshDeformer>();
+            meshDeformer = visualTransform.GetComponent<SlimeMetaballBody>();
         if (meshDeformer == null)
-            meshDeformer = GetComponentInChildren<SlimeMeshDeformer>();
+            meshDeformer = GetComponentInChildren<SlimeMetaballBody>();
     }
 
     public void ResetVisuals()
