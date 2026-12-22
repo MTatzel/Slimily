@@ -19,13 +19,13 @@ public class SlimeController : MonoBehaviour
     public SlimeVisuals Visuals { get; private set; }
     public SlimeAttackController AttackController { get; private set; }
     public SlimeMetaballAttackVisual AttackVisual { get; private set; }
-    public SlimeBlobController BlobController { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
     public SlimeRamAttackState RamAttackState { get; private set; }
+    public SlimeGroundPoundState GroundPoundState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
     public bool IsInvincible => invincibilityTimer > 0f || attackInvincibilityTimer > 0f;
@@ -44,20 +44,19 @@ public class SlimeController : MonoBehaviour
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
         AttackController = GetComponent<SlimeAttackController>() ?? gameObject.AddComponent<SlimeAttackController>();
         AttackVisual = GetComponent<SlimeMetaballAttackVisual>() ?? gameObject.AddComponent<SlimeMetaballAttackVisual>();
-        BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
         AttackController.Initialize(this, data);
-        BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
         GroundedState = new SlimeGroundedState(this, StateMachine, data);
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
         RamAttackState = new SlimeRamAttackState(this, StateMachine, data);
+        GroundPoundState = new SlimeGroundPoundState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
         Motor.OnElasticBounce += HandleElasticBounce;
@@ -83,8 +82,11 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
-        if (AttackController != null) AttackController.Cancel();
-        if (BlobController != null) BlobController.ClearActiveBlob();
+        if (AttackController != null)
+        {
+            AttackController.Cancel();
+            AttackController.ClearAllDroplets();
+        }
     }
 
     private void Update()
@@ -106,30 +108,42 @@ public class SlimeController : MonoBehaviour
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
         {
-            // 1. Basis-Angriff (Peitsche / Faust / Spucken – im Inspector umschaltbar)
-            AttackController.HandleInput();
+            // 1. In der Luft + Unten + Angriff -> Ground Pound (Stachel)
+            bool wantsGroundPound = StateMachine.CurrentState == AirborneState
+                                    && !AttackController.IsPulling
+                                    && Abilities.canGroundPound
+                                    && Input.HasBufferedAttack
+                                    && Input.RawAimInput.y < -0.55f
+                                    && Mathf.Abs(Input.RawAimInput.y) > Mathf.Abs(Input.RawAimInput.x);
 
-            // 2. Flummi-Ramm-Angriff (R1 / RB / K)
-            if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
+            if (wantsGroundPound)
             {
-                Input.ConsumeRamBuffer();
-                if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
-                {
-                    AttackController.Cancel();
-                    RamAttackState.Prepare(dir, keepGrounded);
-                    StateMachine.ChangeState(RamAttackState);
-                }
+                Input.ConsumeAttackBuffer();
+                AttackController.Cancel();
+                StateMachine.ChangeState(GroundPoundState);
             }
             else
             {
-                // 3. Blob (L2 / Q) & Platztausch (Kreis / B / E)
-                BlobController.HandleInput();
+                // 2. Spucken (Viereck/X/J/Linksklick) & Greif-Peitsche (L2/LT/Q)
+                AttackController.HandleInput();
+
+                // 3. Flummi-Ramm-Angriff (R1 / RB / K)
+                if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
+                {
+                    Input.ConsumeRamBuffer();
+                    if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
+                    {
+                        AttackController.Cancel();
+                        RamAttackState.Prepare(dir, keepGrounded);
+                        StateMachine.ChangeState(RamAttackState);
+                    }
+                }
             }
         }
 
         StateMachine.Update();
         AttackController.Tick(Time.deltaTime);
-        Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
+        Visuals.UpdateVisuals(invincibilityTimer, AttackController.MassScaleMultiplier);
     }
 
     private void FixedUpdate()
@@ -149,6 +163,12 @@ public class SlimeController : MonoBehaviour
 
     private void HandleLandedOnSurface(Vector2 landedNormal)
     {
+        if (StateMachine.CurrentState == GroundPoundState)
+        {
+            GroundPoundState.OnHitGround(landedNormal);
+            return;
+        }
+
         float squash = (data != null) ? data.landSquashAmount : 0.18f;
         Visuals.ApplySquashAndStretch(1f + squash, 1f - squash);
         StateMachine.ChangeState(GroundedState);

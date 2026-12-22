@@ -47,6 +47,8 @@ Slime/
   SlimeAbilities.cs.meta
   SlimeAirborneState.cs
   SlimeAirborneState.cs.meta
+  SlimeAttackController.cs
+  SlimeAttackController.cs.meta
   SlimeBlobController.cs
   SlimeBlobController.cs.meta
   SlimeBlobProjectile.cs
@@ -57,32 +59,24 @@ Slime/
   SlimeDashState.cs.meta
   SlimeData.cs
   SlimeData.cs.meta
-  SlimeGrappleState.cs
-  SlimeGrappleState.cs.meta
-  SlimeGrappleVisual.cs
-  SlimeGrappleVisual.cs.meta
   SlimeGroundedState.cs
   SlimeGroundedState.cs.meta
   SlimeInput.cs
   SlimeInput.cs.meta
-  SlimeMeshDeformer.cs
-  SlimeMeshDeformer.cs.meta
+  SlimeMetaballAttackVisual.cs
+  SlimeMetaballAttackVisual.cs.meta
+  SlimeMetaballBody.cs
+  SlimeMetaballBody.cs.meta
   SlimeMotor.cs
   SlimeMotor.cs.meta
   SlimeRamAttackState.cs
   SlimeRamAttackState.cs.meta
-  SlimeSlashVisual.cs
-  SlimeSlashVisual.cs.meta
   SlimeState.cs
   SlimeState.cs.meta
   SlimeStateMachine.cs
   SlimeStateMachine.cs.meta
   SlimeVisuals.cs
   SlimeVisuals.cs.meta
-  SlimeWhipAttack.cs
-  SlimeWhipAttack.cs.meta
-  SlimeWhipAttackVisual.cs
-  SlimeWhipAttackVisual.cs.meta
   TestEnemy.cs
   TestEnemy.cs.meta
 repomix-output.xml.meta
@@ -474,6 +468,530 @@ fileFormatVersion: 2
 guid: 3ab9242b0408a4448b2dc93509b30d4f
 </file>
 
+<file path="Slime/SlimeAttackController.cs">
+using System.Collections.Generic;
+using UnityEngine;
+
+public enum SlimeAttackStyle
+{
+    Whip,   // 3D-Schwung-Peitsche (weiter Bogen)
+    Punch,  // Elastische Schleim-Faust (gerader, wuchtiger Stoß)
+    Spit    // Schleim-Kugel spucken (Fernkampf)
+}
+
+public class SlimeAttackController : MonoBehaviour
+{
+    private const float WhipHalfArcCos = 0.2588f; // 150° Bogen
+
+    [Header("Aktiver Basis-Angriff (live umschaltbar!)")]
+    public SlimeAttackStyle attackStyle = SlimeAttackStyle.Punch;
+
+    [Header("Faust-Einstellungen (Punch)")]
+    [SerializeField] private float punchRange = 2.1f;
+    [SerializeField] private float punchRadius = 0.34f;
+    [SerializeField] private float punchDuration = 0.22f;
+
+    [Header("Faust-Impact & Körper-Feedback")]
+    [Tooltip("Kurzes Ausholen/Spannen vor dem Schlag (0 = sofort)")]
+    [SerializeField] private float punchWindupDuration = 0.085f;
+    [Tooltip("Wie weit sich die Mitte beim Ausholen nach hinten wölbt (in Unity-Units)")]
+    [SerializeField] private float punchWindupPullStrength = 0.28f;
+    [SerializeField] private float punchLaunchSnapStrength = 8.0f;
+    [SerializeField] private float punchCatchRecoilStrength = 7.0f;
+
+    [Header("Faust-Wandziehen (Switch)")]
+    [Tooltip("Wenn aktiv, klebt die Faust an klebbaren Wänden/Decken und zieht den Slime heran")]
+    public bool pullToStickySurface = true;
+    [SerializeField] private float punchExtendToWallTime = 0.055f;
+    [Tooltip("0 = komplett starr in der Luft beim Treffer, 0.12 = fast starr mit minimalem Rest-Schwung")]
+    [Range(0f, 0.4f)]
+    [SerializeField] private float wallHitVelocityDamping = 0.12f;
+    [SerializeField] private float punchPullSpeed = 24f;
+    [SerializeField] private float punchMaxPullDuration = 0.35f;
+
+    [Header("Spucken-Einstellungen (Spit)")]
+    [SerializeField] private float spitSpeed = 16f;
+    [SerializeField] private float spitGravity = -18f;
+    [SerializeField] private float spitRadius = 0.22f;
+    [SerializeField] private float spitMaxLifetime = 1.6f;
+
+    private SlimeController controller;
+    private SlimeData data;
+    private SlimeMetaballBody metaballBody;
+
+    private bool isActive;
+    private bool isWindingUp;
+    private float windupTimer;
+    private float timer;
+    private float totalDuration;
+    private float currentRange;
+    private Vector2 attackDir;
+    private float flipSign = 1f;
+    private SlimeAttackStyle activeStyle;
+
+    // Wand-Ziehen (Punch Pull)
+    private bool willPullToWall;
+    private bool isPulling;
+    private Vector2 wallAnchorPoint;
+    private Vector2 wallAnchorNormal;
+    private float pullTimer;
+
+    // Internes Projektil fürs Spucken
+    private bool spitActive;
+    private Vector2 spitPos;
+    private Vector2 spitVel;
+    private float spitTimer;
+
+    private readonly HashSet<Collider2D> hitEnemies = new HashSet<Collider2D>();
+
+    public bool IsActive => isActive || isWindingUp;
+    public bool IsPulling => isPulling;
+    public bool ControlsPhysics => isPulling || (isActive && willPullToWall);
+
+    public void Initialize(SlimeController slimeController, SlimeData slimeData)
+    {
+        controller = slimeController;
+        data = slimeData;
+        metaballBody = controller.GetComponentInChildren<SlimeMetaballBody>();
+    }
+
+    public void HandleInput()
+    {
+        if (controller == null || isActive || isWindingUp || isPulling) return;
+
+        if (controller.Input.HasBufferedAttack && controller.Abilities.CanUseWhipAttack())
+        {
+            controller.Input.ConsumeAttackBuffer();
+
+            if (TryResolveDirection(out Vector2 dir))
+                StartAttack(dir);
+        }
+    }
+
+    public void Cancel()
+    {
+        isActive = false;
+        isWindingUp = false;
+        willPullToWall = false;
+        isPulling = false;
+        hitEnemies.Clear();
+        metaballBody?.ClearMidWindup();
+        controller?.AttackVisual?.HideAttack();
+    }
+
+    public void Tick(float deltaTime)
+    {
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        controller.AttackVisual?.Tick(deltaTime, localOffset);
+
+        TickSpitProjectile(deltaTime);
+
+        // Phase 0: Mitte spannt sich kontinuierlich nach hinten und hält die Spannung bis zum Abschuss
+        if (isWindingUp)
+        {
+            windupTimer += deltaTime;
+            float t = Mathf.Clamp01(windupTimer / Mathf.Max(0.001f, punchWindupDuration));
+            float eased = 1f - (1f - t) * (1f - t);
+            metaballBody?.SetMidWindup(-attackDir, punchWindupPullStrength * eased);
+
+            if (windupTimer >= punchWindupDuration)
+            {
+                isWindingUp = false;
+                metaballBody?.ClearMidWindup();
+                LaunchPunch();
+            }
+            return;
+        }
+
+        // Phase 2: Slime wird zur klebenden Faust gezogen
+        if (isPulling)
+        {
+            pullTimer += deltaTime;
+            Vector2 origin = GetOrigin();
+            controller.AttackVisual?.UpdatePunchPull(origin, wallAnchorPoint);
+
+            float distToWall = Vector2.Distance(origin, wallAnchorPoint);
+            float arriveDist = controller.Motor.GetColliderExtent(-wallAnchorNormal) + 0.14f;
+
+            if (distToWall <= arriveDist || pullTimer >= punchMaxPullDuration)
+            {
+                FinishWallPull();
+            }
+            return;
+        }
+
+        if (!isActive) return;
+
+        timer += deltaTime;
+
+        // Übergang vom Ausfahren ins Heranziehen
+        if (activeStyle == SlimeAttackStyle.Punch && willPullToWall && timer >= punchExtendToWallTime)
+        {
+            BeginWallPull();
+            return;
+        }
+
+        // Live-Wandcheck während die Faust noch ausgefahren ist -> zieht auch ran, wenn man sich auf die Wand zubewegt
+        if (activeStyle == SlimeAttackStyle.Punch && pullToStickySurface && !willPullToWall && hitEnemies.Count == 0 && timer <= totalDuration * 0.52f)
+        {
+            float progress = Mathf.Clamp01(timer / totalDuration);
+            float reach = progress < 0.22f ? Mathf.SmoothStep(0f, 1.0f, progress / 0.22f) : 1.0f;
+            float checkDist = currentRange * reach;
+
+            Vector2 origin = GetOrigin();
+            LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+            RaycastHit2D liveWall = Physics2D.CircleCast(origin, 0.14f, attackDir, checkDist, solidMask);
+
+            if (liveWall.collider != null && liveWall.distance > 0.35f && controller.Motor.CanAttachTo(liveWall.normal, liveWall.collider))
+            {
+                wallAnchorPoint = liveWall.point;
+                wallAnchorNormal = controller.Motor.SnapToCardinal(liveWall.normal);
+                controller.Motor.Velocity *= wallHitVelocityDamping;
+                controller.AttackVisual?.SetPunchWallAnchor(wallAnchorPoint, wallAnchorNormal);
+                BeginWallPull();
+                return;
+            }
+        }
+
+        if (timer >= totalDuration)
+        {
+            isActive = false;
+            willPullToWall = false;
+            controller.AttackVisual?.HideAttack();
+
+            // Faust schnellt zurück in den Körper -> Slime fängt die Masse sichtbar ab
+            if (activeStyle == SlimeAttackStyle.Punch)
+            {
+                metaballBody?.TriggerDirectionalImpulse(-attackDir, punchCatchRecoilStrength, -0.32f);
+            }
+            return;
+        }
+
+        // Aktives Trefferfenster
+        if (activeStyle == SlimeAttackStyle.Whip && timer <= totalDuration * 0.65f)
+            CheckWhipHits();
+        else if (activeStyle == SlimeAttackStyle.Punch && timer <= totalDuration * 0.55f)
+            CheckPunchHits();
+    }
+
+    public void PhysicsTick()
+    {
+        if (isActive && willPullToWall)
+        {
+            controller.Motor.Velocity = Vector2.Lerp(controller.Motor.Velocity, Vector2.zero, 14f * Time.fixedDeltaTime);
+            return;
+        }
+
+        if (!isPulling) return;
+
+        Vector2 toAnchor = wallAnchorPoint - GetOrigin();
+        controller.Motor.Velocity = toAnchor.sqrMagnitude > 0.001f
+            ? toAnchor.normalized * punchPullSpeed
+            : Vector2.zero;
+    }
+
+    private void StartAttack(Vector2 dir)
+    {
+        attackDir = dir;
+        activeStyle = attackStyle;
+        flipSign = -flipSign;
+        willPullToWall = false;
+        isPulling = false;
+        isWindingUp = false;
+        hitEnemies.Clear();
+
+        controller.Abilities.ConsumeWhipAttack();
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+
+        if (activeStyle == SlimeAttackStyle.Spit)
+        {
+            LaunchSpit(GetOrigin(), dir);
+            controller.Visuals.ApplySquashAndStretch(1.24f, 0.78f);
+            return;
+        }
+
+        if (activeStyle == SlimeAttackStyle.Whip)
+        {
+            isActive = true;
+            timer = 0f;
+            float ext = (data != null && data.whipExtendDuration > 0.02f) ? data.whipExtendDuration : 0.14f;
+            float ret = (data != null && data.whipRetractDuration > 0.02f) ? data.whipRetractDuration : 0.16f;
+            totalDuration = ext + ret;
+            currentRange = (data != null && data.whipAttackRange > 0.5f) ? data.whipAttackRange : 1.8f;
+
+            controller.AttackVisual?.PlayWhip(localOffset, dir, currentRange, totalDuration, flipSign);
+            CheckWhipHits();
+
+            if (Mathf.Abs(dir.x) > 0.5f)
+                controller.Visuals.ApplySquashAndStretch(1.22f, 0.82f);
+            else
+                controller.Visuals.ApplySquashAndStretch(0.82f, 1.22f);
+        }
+        else if (activeStyle == SlimeAttackStyle.Punch)
+        {
+            if (punchWindupDuration > 0.005f)
+            {
+                isWindingUp = true;
+                windupTimer = 0f;
+            }
+            else
+            {
+                LaunchPunch();
+            }
+        }
+    }
+
+    private void LaunchPunch()
+    {
+        isActive = true;
+        timer = 0f;
+        totalDuration = punchDuration;
+        currentRange = punchRange;
+
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        Vector2 origin = GetOrigin();
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        RaycastHit2D wallHit = Physics2D.CircleCast(origin, 0.14f, attackDir, punchRange, solidMask);
+
+        bool hitWall = wallHit.collider != null && wallHit.distance > 0.05f;
+        if (hitWall)
+        {
+            currentRange = Mathf.Max(0.18f, wallHit.distance);
+            wallAnchorPoint = wallHit.point;
+            wallAnchorNormal = controller.Motor.SnapToCardinal(wallHit.normal);
+
+            if (pullToStickySurface && wallHit.distance > 0.35f && controller.Motor.CanAttachTo(wallHit.normal, wallHit.collider))
+            {
+                willPullToWall = true;
+                controller.Motor.Velocity *= wallHitVelocityDamping;
+            }
+        }
+
+        controller.AttackVisual?.PlayPunch(
+            localOffset, attackDir, currentRange, totalDuration,
+            solidMask, hitWall, wallAnchorPoint, wallAnchorNormal,
+            willPullToWall, punchExtendToWallTime);
+
+        CheckPunchHits();
+
+        // Wuchtiges Nach-vorne-Schnellen beim Abschuss
+        metaballBody?.TriggerDirectionalImpulse(attackDir, punchLaunchSnapStrength, 0.35f);
+    }
+
+    private void BeginWallPull()
+    {
+        isActive = false;
+        willPullToWall = false;
+        isPulling = true;
+        pullTimer = 0f;
+
+        if (controller.Motor.IsGrounded)
+            controller.Motor.TriggerDetach(controller.Motor.EffectiveSurfaceNormal, 0.10f);
+
+        controller.Abilities.IsBalloonFloating = false;
+        controller.StateMachine.ChangeState(controller.AirborneState);
+        controller.Visuals.ApplySquashAndStretch(0.78f, 1.24f);
+    }
+
+    private void FinishWallPull()
+    {
+        isPulling = false;
+        controller.AttackVisual?.HideAttack();
+
+        float extent = controller.Motor.GetColliderExtent(-wallAnchorNormal);
+        float skin = data != null ? data.skinWidth : 0.015f;
+        Vector2 targetCenter = wallAnchorPoint + wallAnchorNormal * (extent + skin);
+
+        controller.Motor.TeleportTo(targetCenter, true, wallAnchorNormal);
+        controller.Motor.Velocity = Vector2.zero;
+        controller.Abilities.ResetAllCharges();
+        controller.Visuals.ApplySquashAndStretch(1.30f, 0.74f);
+        controller.StateMachine.ChangeState(controller.GroundedState);
+    }
+
+    private void LaunchSpit(Vector2 origin, Vector2 dir)
+    {
+        spitActive = true;
+        spitPos = origin + dir * 0.3f;
+        Vector2 launchDir = Mathf.Abs(dir.x) > 0.5f ? (dir + Vector2.up * 0.18f).normalized : dir;
+        spitVel = launchDir * spitSpeed;
+        spitTimer = spitMaxLifetime;
+
+        controller.AttackVisual?.ShowSpit(spitPos, spitRadius);
+    }
+
+    private void TickSpitProjectile(float deltaTime)
+    {
+        if (!spitActive) return;
+
+        spitTimer -= deltaTime;
+        if (spitTimer <= 0f)
+        {
+            EndSpit();
+            return;
+        }
+
+        spitVel.y += spitGravity * deltaTime;
+        Vector2 step = spitVel * deltaTime;
+        float dist = step.magnitude;
+
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+
+        RaycastHit2D hit = Physics2D.CircleCast(spitPos, spitRadius, step.normalized, dist, solidMask | enemyMask);
+        if (hit.collider != null && hit.collider.gameObject != controller.gameObject)
+        {
+            bool isEnemy = enemyMask.value != 0 && ((1 << hit.collider.gameObject.layer) & enemyMask.value) != 0;
+            if (isEnemy)
+            {
+                int damage = (data != null && data.whipAttackDamage > 0) ? data.whipAttackDamage : 1;
+                hit.collider.GetComponentInParent<IDamageable>()?.TakeDamage(damage, step.normalized);
+            }
+
+            controller.AttackVisual?.SpawnSpitSplash(hit.point, hit.normal);
+            EndSpit();
+            return;
+        }
+
+        spitPos += step;
+        controller.AttackVisual?.UpdateSpit(spitPos, spitVel);
+    }
+
+    private void EndSpit()
+    {
+        spitActive = false;
+        controller.AttackVisual?.HideSpit();
+    }
+
+    private void CheckWhipHits()
+    {
+        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+        if (enemyMask.value == 0) return;
+
+        Vector2 origin = GetOrigin();
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        int damage = (data != null && data.whipAttackDamage > 0) ? data.whipAttackDamage : 1;
+
+        Collider2D[] hits = Physics2D.OverlapCircleAll(origin, currentRange, enemyMask);
+        bool hitAnythingNew = false;
+
+        foreach (var col in hits)
+        {
+            if (col == null || col.gameObject == controller.gameObject || hitEnemies.Contains(col))
+                continue;
+
+            Vector2 closest = col.ClosestPoint(origin);
+            Vector2 toTarget = closest - origin;
+            float dist = toTarget.magnitude;
+
+            if (dist > 0.05f && Vector2.Dot(toTarget / dist, attackDir) < WhipHalfArcCos)
+                continue;
+
+            RaycastHit2D wallBlock = Physics2D.Linecast(origin, closest, solidMask);
+            if (wallBlock.collider != null && wallBlock.collider != col)
+                continue;
+
+            hitEnemies.Add(col);
+            hitAnythingNew = true;
+            col.GetComponentInParent<IDamageable>()?.TakeDamage(damage, attackDir);
+        }
+
+        if (hitAnythingNew) ApplyHitRecoil();
+    }
+
+    private void CheckPunchHits()
+    {
+        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+        if (enemyMask.value == 0) return;
+
+        Vector2 origin = GetOrigin();
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        int damage = (data != null && data.whipAttackDamage > 0) ? data.whipAttackDamage : 1;
+
+        RaycastHit2D[] hits = Physics2D.CircleCastAll(origin, punchRadius, attackDir, currentRange, enemyMask);
+        bool hitAnythingNew = false;
+
+        foreach (var hit in hits)
+        {
+            Collider2D col = hit.collider;
+            if (col == null || col.gameObject == controller.gameObject || hitEnemies.Contains(col))
+                continue;
+
+            RaycastHit2D wallBlock = Physics2D.Linecast(origin, hit.point, solidMask);
+            if (wallBlock.collider != null && wallBlock.collider != col)
+                continue;
+
+            hitEnemies.Add(col);
+            hitAnythingNew = true;
+            col.GetComponentInParent<IDamageable>()?.TakeDamage(damage, attackDir);
+        }
+
+        if (hitAnythingNew)
+        {
+            willPullToWall = false;
+            controller.AttackVisual?.CancelPunchPull();
+            ApplyHitRecoil();
+        }
+    }
+
+    private void ApplyHitRecoil()
+    {
+        if (!controller.Motor.IsGrounded && attackDir.y < -0.5f)
+        {
+            float pogoVel = (data != null && data.whipPogoUpVelocity > 1f) ? data.whipPogoUpVelocity : 13.5f;
+            controller.Motor.Velocity = new Vector2(controller.Motor.Velocity.x, pogoVel);
+            controller.Abilities.ResetAllCharges();
+            controller.Visuals.ApplySquashAndStretch(0.8f, 1.24f);
+            return;
+        }
+
+        if (Mathf.Abs(attackDir.x) > 0.5f && (!controller.Motor.IsGrounded || controller.Motor.EffectiveSurfaceNormal.y > 0.5f))
+        {
+            float recoil = (data != null && data.whipSideRecoilSpeed >= 0f) ? data.whipSideRecoilSpeed : 3.5f;
+            controller.Motor.Velocity = new Vector2(-attackDir.x * recoil, controller.Motor.Velocity.y);
+        }
+    }
+
+    private bool TryResolveDirection(out Vector2 resolvedDir)
+    {
+        Vector2 aim = controller.Input.RawAimInput;
+        if (aim.sqrMagnitude > 0.04f)
+        {
+            resolvedDir = Mathf.Abs(aim.y) > Mathf.Abs(aim.x)
+                ? new Vector2(0f, Mathf.Sign(aim.y))
+                : new Vector2(Mathf.Sign(aim.x), 0f);
+        }
+        else
+        {
+            Vector2 facing = controller.Abilities.LastFacingDirection;
+            resolvedDir = Mathf.Abs(facing.y) > Mathf.Abs(facing.x)
+                ? new Vector2(0f, Mathf.Sign(facing.y))
+                : new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
+        }
+
+        if (controller.Motor.IsGrounded)
+        {
+            Vector2 normal = controller.Motor.SnapToCardinal(controller.Motor.EffectiveSurfaceNormal);
+            if (Vector2.Dot(resolvedDir, normal) < -0.5f)
+                return false;
+        }
+
+        return true;
+    }
+
+    private Vector2 GetOrigin()
+    {
+        return (Vector2)controller.transform.position
+             + (controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero);
+    }
+}
+</file>
+
+<file path="Slime/SlimeAttackController.cs.meta">
+fileFormatVersion: 2
+guid: 1fa1b74f7719b7e4aaf08289c3ec4eef
+</file>
+
 <file path="Slime/SlimeBlobController.cs">
 using UnityEngine;
 
@@ -737,12 +1255,17 @@ public class SlimeBlobProjectile : MonoBehaviour
 
     private void SetupPrototypeVisual(SlimeData data)
     {
+        int liquidLayer = LayerMask.NameToLayer("SlimeLiquid");
+        if (liquidLayer != -1)
+            gameObject.layer = liquidLayer;
+
         var sr = gameObject.AddComponent<SpriteRenderer>();
-        sr.sprite = GetOrCreateCircleSprite();
-        sr.color = data != null ? data.blobColor : new Color(0.45f, 1f, 0.72f, 1f);
+        sr.sprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
+        sr.color = Color.white;
         sr.sortingOrder = 6;
 
-        float diameter = radius * 2f;
+        // Größer skalieren, weil der weiche Rand erst ab dem Shader-Threshold sichtbar wird
+        float diameter = radius * 4.5f;
         transform.localScale = new Vector3(diameter, diameter, 1f);
     }
 
@@ -878,17 +1401,15 @@ public class SlimeController : MonoBehaviour
     public SlimeAbilities Abilities { get; private set; }
     public SlimeMotor Motor { get; private set; }
     public SlimeVisuals Visuals { get; private set; }
-    public SlimeWhipAttack WhipAttack { get; private set; }
-    public SlimeSlashVisual SlashVisual { get; private set; }
+    public SlimeAttackController AttackController { get; private set; }
+    public SlimeMetaballAttackVisual AttackVisual { get; private set; }
     public SlimeBlobController BlobController { get; private set; }
-    public SlimeGrappleVisual GrappleVisual { get; private set; }
 
     public SlimeStateMachine StateMachine { get; private set; }
     public SlimeGroundedState GroundedState { get; private set; }
     public SlimeAirborneState AirborneState { get; private set; }
     public SlimeDashState DashState { get; private set; }
     public SlimeRamAttackState RamAttackState { get; private set; }
-    public SlimeGrappleState GrappleState { get; private set; }
 
     public bool HasCoyoteTime => coyoteTimer > 0f;
     public bool IsInvincible => invincibilityTimer > 0f || attackInvincibilityTimer > 0f;
@@ -905,16 +1426,15 @@ public class SlimeController : MonoBehaviour
         Input = GetComponent<SlimeInput>() ?? gameObject.AddComponent<SlimeInput>();
         Abilities = GetComponent<SlimeAbilities>() ?? gameObject.AddComponent<SlimeAbilities>();
         Visuals = GetComponent<SlimeVisuals>() ?? gameObject.AddComponent<SlimeVisuals>();
-        WhipAttack = GetComponent<SlimeWhipAttack>() ?? gameObject.AddComponent<SlimeWhipAttack>();
-        SlashVisual = GetComponent<SlimeSlashVisual>() ?? gameObject.AddComponent<SlimeSlashVisual>();
+        AttackController = GetComponent<SlimeAttackController>() ?? gameObject.AddComponent<SlimeAttackController>();
+        AttackVisual = GetComponent<SlimeMetaballAttackVisual>() ?? gameObject.AddComponent<SlimeMetaballAttackVisual>();
         BlobController = GetComponent<SlimeBlobController>() ?? gameObject.AddComponent<SlimeBlobController>();
-        GrappleVisual = GetComponent<SlimeGrappleVisual>() ?? gameObject.AddComponent<SlimeGrappleVisual>();
 
         Input.Initialize(stickDeadzone, jumpBufferDuration);
         Abilities.Initialize(data);
         Motor.Initialize(data, Abilities);
         Visuals.Initialize(Motor, Abilities, visualTransform, data);
-        WhipAttack.Initialize(this, data);
+        AttackController.Initialize(this, data);
         BlobController.Initialize(this, data);
 
         StateMachine = new SlimeStateMachine();
@@ -922,7 +1442,6 @@ public class SlimeController : MonoBehaviour
         AirborneState = new SlimeAirborneState(this, StateMachine, data);
         DashState = new SlimeDashState(this, StateMachine, data);
         RamAttackState = new SlimeRamAttackState(this, StateMachine, data);
-        GrappleState = new SlimeGrappleState(this, StateMachine, data);
 
         Motor.OnLandedOnSurface += HandleLandedOnSurface;
         Motor.OnElasticBounce += HandleElasticBounce;
@@ -948,7 +1467,7 @@ public class SlimeController : MonoBehaviour
     private void OnDisable()
     {
         if (Visuals != null) Visuals.ResetVisuals();
-        if (WhipAttack != null) WhipAttack.Cancel();
+        if (AttackController != null) AttackController.Cancel();
         if (BlobController != null) BlobController.ClearActiveBlob();
     }
 
@@ -971,38 +1490,44 @@ public class SlimeController : MonoBehaviour
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
         {
-            // 1. Halbkreis-Slash (Viereck / X) – blockiert Bewegung nicht
-            WhipAttack.HandleInput();
+            // 1. Basis-Angriff (Peitsche / Faust / Spucken – im Inspector umschaltbar)
+            AttackController.HandleInput();
 
-            // 2. Flummi-Ramm-Angriff (R1 / RB)
+            // 2. Flummi-Ramm-Angriff (R1 / RB / K)
             if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
             {
                 Input.ConsumeRamBuffer();
                 if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
                 {
-                    WhipAttack.Cancel();
+                    AttackController.Cancel();
                     RamAttackState.Prepare(dir, keepGrounded);
                     StateMachine.ChangeState(RamAttackState);
                 }
             }
             else
             {
-                // 3. Blob (L2) & Platztausch (Kreis / B)
+                // 3. Blob (L2 / Q) & Platztausch (Kreis / B / E)
                 BlobController.HandleInput();
             }
         }
 
         StateMachine.Update();
-        WhipAttack.Tick(Time.deltaTime);
+        AttackController.Tick(Time.deltaTime);
         Visuals.UpdateVisuals(invincibilityTimer, BlobController.HasActiveBlob);
     }
 
     private void FixedUpdate()
     {
+        if (AttackController != null && AttackController.ControlsPhysics)
+        {
+            AttackController.PhysicsTick();
+            Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, false, Input.MoveInput);
+            return;
+        }
+
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
-                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded)
-                              || (StateMachine.CurrentState == GrappleState && !GrappleState.IsPulling && GrappleState.WasGroundedOnEnter);
+                              || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded);
         Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, isGroundedMode, Input.MoveInput);
     }
 
@@ -1360,299 +1885,6 @@ public class SlimeData : ScriptableObject
 <file path="Slime/SlimeData.cs.meta">
 fileFormatVersion: 2
 guid: eb1e4e3a3f88d404eb65d49e2170d882
-</file>
-
-<file path="Slime/SlimeGrappleState.cs">
-using UnityEngine;
-
-public class SlimeGrappleState : SlimeState
-{
-    private enum GrapplePhase
-    {
-        Extending,
-        RetractingMiss,
-        PullingToTarget
-    }
-
-    private GrapplePhase phase;
-    private Vector2 grappleDirection;
-    private Vector2 targetPoint;
-    private float targetDistance;
-    private float currentLength;
-    private float phaseTimer;
-    private bool hitTarget;
-
-    public bool IsPulling => phase == GrapplePhase.PullingToTarget;
-    public bool WasGroundedOnEnter { get; private set; }
-
-    public SlimeGrappleState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
-        : base(controller, stateMachine, data) { }
-
-    public override void Enter()
-    {
-        Abilities.IsBalloonFloating = false;
-        WasGroundedOnEnter = Motor.IsGrounded;
-        grappleDirection = Get4WayAimDirection();
-
-        phase = GrapplePhase.Extending;
-        currentLength = 0f;
-        phaseTimer = 0f;
-        hitTarget = false;
-
-        EvaluateTarget();
-
-        Motor.Velocity = Vector2.zero;
-        controller.GrappleVisual?.Show(GetOrigin(), GetOrigin());
-    }
-
-    public override void Exit()
-    {
-        Abilities.ConsumeGrapple();
-        controller.GrappleVisual?.Hide();
-    }
-
-    public override void FrameUpdate()
-    {
-        phaseTimer += Time.deltaTime;
-        Vector2 origin = GetOrigin();
-
-        switch (phase)
-        {
-            case GrapplePhase.Extending:
-            {
-                float extendSpeed = (data != null && data.grappleExtendSpeed > 1f) ? data.grappleExtendSpeed : 42f;
-                currentLength = Mathf.MoveTowards(currentLength, targetDistance, extendSpeed * Time.deltaTime);
-                controller.GrappleVisual?.UpdateLine(origin, origin + grappleDirection * currentLength);
-
-                if (currentLength >= targetDistance - 0.01f)
-                    OnReachTarget();
-                break;
-            }
-
-            case GrapplePhase.RetractingMiss:
-            {
-                float retractSpeed = (data != null && data.grappleRetractSpeed > 1f) ? data.grappleRetractSpeed : 48f;
-                currentLength = Mathf.MoveTowards(currentLength, 0f, retractSpeed * Time.deltaTime);
-                controller.GrappleVisual?.UpdateLine(origin, origin + grappleDirection * currentLength);
-
-                if (currentLength <= 0.02f)
-                {
-                    if (WasGroundedOnEnter && Motor.IsGrounded)
-                        stateMachine.ChangeState(controller.GroundedState);
-                    else
-                        stateMachine.ChangeState(controller.AirborneState);
-                }
-                break;
-            }
-
-            case GrapplePhase.PullingToTarget:
-            {
-                controller.GrappleVisual?.UpdateLine(origin, targetPoint);
-
-                // Optionaler Sprung-Abbruch während des Heranziehens
-                if (phaseTimer > 0.05f && Input.HasBufferedJump)
-                {
-                    controller.ConsumeJumpBuffer();
-                    float jumpVel = data != null ? data.jumpVelocity : 13.5f;
-                    Motor.Velocity = new Vector2(Motor.Velocity.x * 0.65f, jumpVel);
-                    stateMachine.ChangeState(controller.AirborneState);
-                    return;
-                }
-
-                float maxPull = (data != null && data.grappleMaxPullDuration > 0.1f) ? data.grappleMaxPullDuration : 0.45f;
-                if (phaseTimer >= maxPull || Vector2.Distance(origin, targetPoint) <= 0.35f)
-                {
-                    stateMachine.ChangeState(controller.AirborneState);
-                }
-                break;
-            }
-        }
-    }
-
-    public override void PhysicsUpdate()
-    {
-        if (phase == GrapplePhase.PullingToTarget)
-        {
-            Vector2 toTarget = targetPoint - GetOrigin();
-            float pullSpeed = (data != null && data.grapplePullSpeed > 1f) ? data.grapplePullSpeed : 22f;
-            Motor.Velocity = toTarget.sqrMagnitude > 0.001f ? toTarget.normalized * pullSpeed : Vector2.zero;
-        }
-        else
-        {
-            Motor.Velocity = Vector2.zero;
-        }
-    }
-
-    private void EvaluateTarget()
-    {
-        Vector2 origin = GetOrigin();
-        float range = (data != null && data.grappleRange > 0.5f) ? data.grappleRange : 5.5f;
-        float castRadius = (data != null && data.grappleCastRadius > 0.02f) ? data.grappleCastRadius : 0.22f;
-
-        LayerMask grappleMask = data != null ? data.grappleLayer : 0;
-        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
-        LayerMask combinedMask = grappleMask | solidMask;
-
-        RaycastHit2D[] hits = Physics2D.CircleCastAll(origin, castRadius, grappleDirection, range, combinedMask);
-        float closestDist = range;
-        RaycastHit2D bestHit = default;
-        bool foundHit = false;
-
-        foreach (var hit in hits)
-        {
-            if (hit.collider == null || hit.collider.gameObject == controller.gameObject)
-                continue;
-
-            if (hit.distance <= 0.02f && Vector2.Dot(hit.normal, grappleDirection) > -0.25f)
-                continue;
-
-            if (hit.distance < closestDist)
-            {
-                closestDist = hit.distance;
-                bestHit = hit;
-                foundHit = true;
-            }
-        }
-
-        if (!foundHit)
-        {
-            targetDistance = range;
-            targetPoint = origin + grappleDirection * range;
-            return;
-        }
-
-        bool isGrappleObject = grappleMask.value != 0 && ((1 << bestHit.collider.gameObject.layer) & grappleMask.value) != 0;
-        hitTarget = isGrappleObject && bestHit.distance > 0.35f;
-        targetPoint = bestHit.point;
-        targetDistance = Mathf.Max(0.1f, bestHit.distance);
-    }
-
-    private void OnReachTarget()
-    {
-        phaseTimer = 0f;
-
-        if (hitTarget)
-        {
-            if (Motor.IsGrounded)
-                Motor.TriggerDetach(Motor.EffectiveSurfaceNormal, 0.12f);
-
-            phase = GrapplePhase.PullingToTarget;
-            Visuals.ApplySquashAndStretch(0.85f, 1.18f);
-        }
-        else
-        {
-            phase = GrapplePhase.RetractingMiss;
-        }
-    }
-
-    private Vector2 Get4WayAimDirection()
-    {
-        Vector2 aim = Input.RawAimInput;
-        Vector2 dir;
-
-        if (aim.sqrMagnitude > 0.04f)
-        {
-            if (Mathf.Abs(aim.y) > Mathf.Abs(aim.x))
-                dir = new Vector2(0f, Mathf.Sign(aim.y));
-            else
-                dir = new Vector2(Mathf.Sign(aim.x), 0f);
-        }
-        else
-        {
-            Vector2 facing = Abilities.LastFacingDirection;
-            if (Mathf.Abs(facing.y) > Mathf.Abs(facing.x))
-                dir = new Vector2(0f, Mathf.Sign(facing.y));
-            else
-                dir = new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
-        }
-
-        if (Motor.IsGrounded && Vector2.Dot(dir, Motor.EffectiveSurfaceNormal) < -0.5f)
-        {
-            Vector2 n = Motor.SnapToCardinal(Motor.EffectiveSurfaceNormal);
-            if (Mathf.Abs(n.y) > 0.5f)
-                dir = new Vector2(Abilities.LastFacingDirection.x >= 0f ? 1f : -1f, 0f);
-            else
-                dir = new Vector2(0f, Abilities.LastFacingDirection.y >= 0f ? 1f : -1f);
-        }
-
-        return dir;
-    }
-
-    private Vector2 GetOrigin()
-    {
-        return (Vector2)controller.transform.position + (Motor.BoxCollider != null ? Motor.BoxCollider.offset : Vector2.zero);
-    }
-}
-</file>
-
-<file path="Slime/SlimeGrappleState.cs.meta">
-fileFormatVersion: 2
-guid: 4c75421b284e42441b1e867c1dd020c6
-</file>
-
-<file path="Slime/SlimeGrappleVisual.cs">
-using UnityEngine;
-
-public class SlimeGrappleVisual : MonoBehaviour
-{
-    [Header("Optik (Prototyp)")]
-    [SerializeField] private Color grappleColor = new Color(1f, 0.45f, 0.72f, 0.95f);
-    [SerializeField] private float startWidth = 0.16f;
-    [SerializeField] private float endWidth = 0.08f;
-    [SerializeField] private int sortingOrder = 4;
-
-    private LineRenderer lineRenderer;
-
-    private void Awake()
-    {
-        lineRenderer = GetComponent<LineRenderer>();
-        if (lineRenderer == null)
-            lineRenderer = gameObject.AddComponent<LineRenderer>();
-
-        lineRenderer.positionCount = 2;
-        lineRenderer.useWorldSpace = true;
-        lineRenderer.startWidth = startWidth;
-        lineRenderer.endWidth = endWidth;
-        lineRenderer.numCapVertices = 6;
-        lineRenderer.sortingOrder = sortingOrder;
-
-        if (lineRenderer.sharedMaterial == null)
-        {
-            Shader spriteShader = Shader.Find("Sprites/Default");
-            if (spriteShader != null)
-                lineRenderer.material = new Material(spriteShader);
-        }
-
-        lineRenderer.startColor = grappleColor;
-        lineRenderer.endColor = grappleColor;
-        lineRenderer.enabled = false;
-    }
-
-    public void Show(Vector2 startPos, Vector2 tipPos)
-    {
-        if (lineRenderer == null) return;
-        lineRenderer.enabled = true;
-        UpdateLine(startPos, tipPos);
-    }
-
-    public void UpdateLine(Vector2 startPos, Vector2 tipPos)
-    {
-        if (lineRenderer == null || !lineRenderer.enabled) return;
-        lineRenderer.SetPosition(0, new Vector3(startPos.x, startPos.y, 0f));
-        lineRenderer.SetPosition(1, new Vector3(tipPos.x, tipPos.y, 0f));
-    }
-
-    public void Hide()
-    {
-        if (lineRenderer != null)
-            lineRenderer.enabled = false;
-    }
-}
-</file>
-
-<file path="Slime/SlimeGrappleVisual.cs.meta">
-fileFormatVersion: 2
-guid: 4a1fe7392cf21564f89b45284fea9d5f
 </file>
 
 <file path="Slime/SlimeGroundedState.cs">
@@ -2121,190 +2353,681 @@ fileFormatVersion: 2
 guid: cd90961bf153d324c809c7a781b3bbfe
 </file>
 
-<file path="Slime/SlimeMeshDeformer.cs">
+<file path="Slime/SlimeMetaballAttackVisual.cs">
 using UnityEngine;
 
-[RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
-public class SlimeMeshDeformer : MonoBehaviour
+public class SlimeMetaballAttackVisual : MonoBehaviour
 {
-    [Header("Größe & Gitter-Auflösung")]
+    private enum VisualMode { None, Whip, Punch, PunchPull }
+
+    [Header("Allgemein")]
+    [SerializeField] private string liquidLayerName = "SlimeLiquid";
+    [SerializeField] private int segmentCount = 16;
+
+    [Header("Peitsche (Whip)")]
+    [SerializeField] private float arcAngle = 185f;
+    [SerializeField] private float arcRoundness = 1.15f;
+    [SerializeField] private float whipBaseScale = 0.56f;
+    [SerializeField] private float whipTipScale = 0.64f;
+    [SerializeField] private float foreshorteningBoost = 1.38f;
+    [SerializeField] private float whipLag = 0.45f;
+    [SerializeField] private float waveStrength = 0.24f;
+
+    [Header("Faust (Punch)")]
+    [SerializeField] private float punchArmScale = 0.48f;
+    [SerializeField] private float punchFistScale = 0.90f;
+    [SerializeField] private float fistWallPaddingFactor = 0.25f;
+
+    [Header("Spritzer (Droplets)")]
+    [SerializeField] private int dropletCount = 4;
+    [SerializeField] private float dropletLifetime = 0.26f;
+
+    private Transform[] nodes;
+    private SpriteRenderer[] nodeRenderers;
+
+    private Transform spitNode;
+    private SpriteRenderer spitRenderer;
+    private Transform spitTailNode;
+    private SpriteRenderer spitTailRenderer;
+    private float spitVisualScale = 0.8f;
+
+    private Transform[] droplets;
+    private SpriteRenderer[] dropletRenderers;
+    private Vector2[] dropletVel;
+    private float[] dropletTimer;
+    private float[] dropletStartScale;
+
+    private VisualMode currentMode = VisualMode.None;
+    private bool dropletsSpawned;
+    private float timer;
+    private float duration;
+    private float maxRange;
+    private Vector2 attackDir;
+    private Vector2 perpDir;
+
+    // Wand-Treffer fürs Punch-Visual
+    private LayerMask punchWallMask;
+    private bool punchHitWall;
+    private bool punchWillPull;
+    private float punchExtendTime;
+    private Vector2 punchWallPoint;
+    private Vector2 punchWallNormal;
+
+    private void Awake()
+    {
+        BuildPool();
+    }
+
+    private void BuildPool()
+    {
+        int layer = LayerMask.NameToLayer(liquidLayerName);
+        if (layer == -1) layer = 0;
+
+        Sprite softSprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
+        Material addMat = SlimeMetaballBody.GetOrCreateAdditiveMaterial();
+
+        nodes = new Transform[segmentCount];
+        nodeRenderers = new SpriteRenderer[segmentCount];
+        for (int i = 0; i < segmentCount; i++)
+        {
+            nodes[i] = CreateNode($"AttackNode_{i}", layer, softSprite, addMat, 6, out nodeRenderers[i]);
+        }
+
+        spitNode = CreateNode("SpitProjectileNode", layer, softSprite, addMat, 6, out spitRenderer);
+        spitTailNode = CreateNode("SpitTailNode", layer, softSprite, addMat, 6, out spitTailRenderer);
+
+        droplets = new Transform[dropletCount];
+        dropletRenderers = new SpriteRenderer[dropletCount];
+        dropletVel = new Vector2[dropletCount];
+        dropletTimer = new float[dropletCount];
+        dropletStartScale = new float[dropletCount];
+        for (int i = 0; i < dropletCount; i++)
+        {
+            droplets[i] = CreateNode($"AttackDroplet_{i}", layer, softSprite, addMat, 6, out dropletRenderers[i]);
+        }
+    }
+
+    private Transform CreateNode(string nodeName, int layer, Sprite sprite, Material mat, int sortOrder, out SpriteRenderer sr)
+    {
+        GameObject obj = new GameObject(nodeName);
+        obj.layer = layer;
+        obj.transform.SetParent(transform, false);
+
+        sr = obj.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        if (mat != null) sr.sharedMaterial = mat;
+        sr.color = Color.white;
+        sr.sortingOrder = sortOrder;
+        sr.enabled = false;
+
+        return obj.transform;
+    }
+
+    public void PlayWhip(Vector2 localOffset, Vector2 dir, float radius, float swingDuration, float flipSign)
+    {
+        currentMode = VisualMode.Whip;
+        dropletsSpawned = false;
+        timer = 0f;
+        duration = Mathf.Max(0.12f, swingDuration);
+        maxRange = Mathf.Max(0.6f, radius);
+        attackDir = dir.normalized;
+        perpDir = new Vector2(-attackDir.y, attackDir.x) * (flipSign >= 0f ? 1f : -1f);
+
+        SetNodesEnabled(true);
+        UpdateWhip((Vector2)transform.position + localOffset, 0f);
+    }
+
+    public void PlayPunch(
+        Vector2 localOffset,
+        Vector2 dir,
+        float range,
+        float punchDuration,
+        LayerMask wallMask,
+        bool hitWall = false,
+        Vector2 wallPoint = default,
+        Vector2 wallNormal = default,
+        bool willPull = false,
+        float extendTime = 0.055f)
+    {
+        currentMode = VisualMode.Punch;
+        dropletsSpawned = false;
+        timer = 0f;
+        duration = Mathf.Max(0.10f, punchDuration);
+        maxRange = Mathf.Max(0.18f, range);
+        attackDir = dir.normalized;
+        perpDir = new Vector2(-attackDir.y, attackDir.x);
+
+        punchWallMask = wallMask;
+        punchHitWall = hitWall;
+        punchWillPull = willPull;
+        punchExtendTime = Mathf.Max(0.03f, extendTime);
+        punchWallPoint = wallPoint;
+        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
+
+        SetNodesEnabled(true);
+        UpdatePunch((Vector2)transform.position + localOffset, 0f);
+    }
+
+    public void CancelPunchPull()
+    {
+        punchWillPull = false;
+    }
+
+    public void UpdatePunchPull(Vector2 origin, Vector2 anchorPoint)
+    {
+        currentMode = VisualMode.PunchPull;
+        SetNodesEnabled(true);
+
+        float wallOffset = punchFistScale * fistWallPaddingFactor;
+        Vector2 surfaceFistPos = anchorPoint + punchWallNormal * wallOffset;
+        Vector2 wallTangent = new Vector2(-punchWallNormal.y, punchWallNormal.x);
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+
+            if (i < segmentCount - 3)
+            {
+                Vector2 pos = Vector2.Lerp(origin, surfaceFistPos, t);
+                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(punchArmScale * 1.2f, punchArmScale * 0.85f, t);
+                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+            }
+            else
+            {
+                int fistIdx = i - (segmentCount - 3);
+                Vector2 offset = fistIdx == 0 ? Vector2.zero
+                               : fistIdx == 1 ? wallTangent * 0.17f
+                               : -wallTangent * 0.17f;
+
+                nodes[i].position = new Vector3(surfaceFistPos.x + offset.x, surfaceFistPos.y + offset.y, 0f);
+                float scale = fistIdx == 0 ? punchFistScale * 0.88f : punchFistScale * 0.68f;
+                nodes[i].localScale = new Vector3(scale, scale, 1f);
+            }
+        }
+    }
+
+    public void HideAttack()
+    {
+        currentMode = VisualMode.None;
+        punchWillPull = false;
+        SetNodesEnabled(false);
+    }
+
+    public void ShowSpit(Vector2 worldPos, float radius)
+    {
+        spitVisualScale = Mathf.Max(0.45f, radius * 4.2f);
+        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
+        spitNode.localScale = Vector3.one * spitVisualScale;
+        spitRenderer.enabled = true;
+
+        spitTailNode.position = spitNode.position;
+        spitTailNode.localScale = Vector3.one * (spitVisualScale * 0.65f);
+        spitTailRenderer.enabled = true;
+    }
+
+    public void UpdateSpit(Vector2 worldPos, Vector2 velocity)
+    {
+        if (!spitRenderer.enabled) return;
+        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
+
+        Vector2 backDir = velocity.sqrMagnitude > 0.1f ? -velocity.normalized : Vector2.left;
+        Vector2 tailPos = worldPos + backDir * (spitVisualScale * 0.22f);
+        spitTailNode.position = new Vector3(tailPos.x, tailPos.y, 0f);
+    }
+
+    public void HideSpit()
+    {
+        if (spitRenderer != null) spitRenderer.enabled = false;
+        if (spitTailRenderer != null) spitTailRenderer.enabled = false;
+    }
+
+    public void SpawnSpitSplash(Vector2 hitPoint, Vector2 hitNormal)
+    {
+        SpawnDroplets(hitPoint, hitNormal.sqrMagnitude > 0.1f ? hitNormal.normalized : Vector2.up, 3.5f, 7.0f);
+    }
+
+    public void Tick(float deltaTime, Vector2 localOffset)
+    {
+        UpdateDroplets(deltaTime);
+
+        if (currentMode == VisualMode.None || currentMode == VisualMode.PunchPull) return;
+
+        timer += deltaTime;
+        float progress = Mathf.Clamp01(timer / duration);
+
+        // Sicherheits-Abbruch, damit der Arm niemals hängenbleiben kann
+        if ((!punchWillPull && progress >= 1f) || timer > duration + 0.4f)
+        {
+            HideAttack();
+            return;
+        }
+
+        Vector2 origin = (Vector2)transform.position + localOffset;
+        if (currentMode == VisualMode.Whip)
+            UpdateWhip(origin, progress);
+        else if (currentMode == VisualMode.Punch)
+            UpdatePunch(origin, progress);
+    }
+
+    private void UpdateWhip(Vector2 origin, float progress)
+    {
+        float halfArcRad = (arcAngle * 0.5f) * Mathf.Deg2Rad;
+        float extend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.18f));
+        float retract = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.72f) / 0.28f));
+        float lengthFactor = extend * retract;
+        float sweepP = Mathf.SmoothStep(0f, 1f, progress);
+
+        Vector2 tipPos = origin;
+        Vector2 tipDir = attackDir;
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            float t = (float)i / (segmentCount - 1);
+            float delayedP = Mathf.Clamp01((sweepP - t * whipLag) / Mathf.Max(0.1f, 1f - whipLag * 0.5f));
+            float angle = Mathf.Lerp(-halfArcRad, halfArcRad, delayedP);
+
+            float cos = Mathf.Cos(angle);
+            float sin = Mathf.Sin(angle);
+
+            Vector2 dirAtNode = (attackDir * cos + perpDir * (sin * arcRoundness)).normalized;
+            float currentDist = maxRange * lengthFactor * t;
+
+            float wave = Mathf.Sin(t * Mathf.PI * 1.4f - progress * 8f) * waveStrength * Mathf.Sin(t * Mathf.PI) * lengthFactor;
+            Vector2 nodePerp = new Vector2(-dirAtNode.y, dirAtNode.x);
+
+            Vector2 pos = origin + dirAtNode * currentDist + nodePerp * wave;
+            nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+
+            float depthScale = Mathf.Lerp(0.68f, foreshorteningBoost, Mathf.Clamp01(cos));
+            float profile = t < 0.76f
+                ? Mathf.Lerp(whipBaseScale, whipBaseScale * 0.55f, t / 0.76f)
+                : Mathf.Lerp(whipBaseScale * 0.55f, whipTipScale, (t - 0.76f) / 0.24f);
+
+            float finalScale = profile * depthScale * Mathf.Clamp01(lengthFactor * 1.4f);
+            nodes[i].localScale = new Vector3(finalScale, finalScale, 1f);
+
+            if (i == segmentCount - 1) { tipPos = pos; tipDir = dirAtNode; }
+        }
+
+        if (!dropletsSpawned && progress >= 0.48f)
+        {
+            dropletsSpawned = true;
+            SpawnDroplets(tipPos, (tipDir + perpDir * 0.6f).normalized, 4.0f, 7.5f);
+        }
+    }
+
+   private void UpdatePunch(Vector2 origin, float progress)
+    {
+        float reach;
+        if (punchWillPull)
+        {
+            reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / punchExtendTime));
+        }
+        else if (progress < 0.16f)
+        {
+            // Blitzschnelles Rausschießen
+            float maxReach = punchHitWall ? 1.0f : 1.05f;
+            reach = Mathf.SmoothStep(0f, maxReach, progress / 0.16f);
+        }
+        else if (progress < 0.58f)
+        {
+            // Langes Stehenbleiben (Hang-Time) für spürbaren Impact
+            float maxReach = punchHitWall ? 1.0f : 1.05f;
+            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.16f) / 0.42f);
+        }
+        else
+        {
+            // Elastisches Zurückschnellen
+            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.58f) / 0.42f);
+        }
+
+        float wallPad = punchFistScale * fistWallPaddingFactor;
+        Vector2 fistPos;
+        bool activeWallContact = punchHitWall;
+        Vector2 activeWallPoint = punchWallPoint;
+        Vector2 activeWallNormal = punchWallNormal;
+
+        if (punchWillPull && punchHitWall)
+        {
+            Vector2 targetTip = punchWallPoint + punchWallNormal * wallPad;
+            fistPos = Vector2.Lerp(origin, targetTip, reach);
+        }
+        else
+        {
+            float desiredDist = maxRange * reach;
+            fistPos = origin + attackDir * desiredDist;
+
+            if (desiredDist > 0.05f && punchWallMask.value != 0)
+            {
+                RaycastHit2D liveHit = Physics2D.CircleCast(origin, 0.14f, attackDir, desiredDist, punchWallMask);
+                if (liveHit.collider != null && !liveHit.collider.isTrigger)
+                {
+                    activeWallContact = true;
+                    activeWallPoint = liveHit.point;
+                    activeWallNormal = liveHit.normal.sqrMagnitude > 0.01f ? liveHit.normal.normalized : -attackDir;
+                    fistPos = activeWallPoint + activeWallNormal * wallPad;
+                }
+            }
+        }
+
+        float wallSplat = activeWallContact ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
+        Vector2 spreadAxis = activeWallContact ? new Vector2(-activeWallNormal.y, activeWallNormal.x) : perpDir;
+
+        int armCount = segmentCount - 3;
+
+        for (int i = 0; i < segmentCount; i++)
+        {
+            if (i < armCount)
+            {
+                // Arm läuft sauber von 0% bis 95% direkt in die Faust hinein -> keine abgerissene Kugel mehr
+                float armT = (float)i / Mathf.Max(1, armCount - 1);
+                Vector2 pos = Vector2.Lerp(origin, fistPos, armT * 0.95f);
+                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(punchArmScale * 1.15f, punchArmScale * 0.88f, armT) * Mathf.Clamp01(reach * 1.5f);
+                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+            }
+            else
+            {
+                int fistIdx = i - armCount;
+                float sideSpread = Mathf.Lerp(0.09f, 0.18f, wallSplat);
+                float backOffset = Mathf.Lerp(0.05f, 0.0f, wallSplat);
+
+                Vector2 offset = fistIdx == 0 ? Vector2.zero
+                               : fistIdx == 1 ? spreadAxis * sideSpread - attackDir * backOffset
+                               : -spreadAxis * sideSpread - attackDir * backOffset;
+
+                nodes[i].position = new Vector3(fistPos.x + offset.x, fistPos.y + offset.y, 0f);
+                float fistBoost = fistIdx == 0
+                    ? Mathf.Lerp(punchFistScale, punchFistScale * 0.88f, wallSplat)
+                    : Mathf.Lerp(punchFistScale * 0.78f, punchFistScale * 0.72f, wallSplat);
+                float scale = fistBoost * Mathf.Clamp01(reach * 1.3f);
+                nodes[i].localScale = new Vector3(scale, scale, 1f);
+            }
+        }
+
+        if (!dropletsSpawned && ((punchWillPull && timer >= punchExtendTime * 0.9f) || (!punchWillPull && (activeWallContact || progress >= 0.16f))))
+        {
+            dropletsSpawned = true;
+            Vector2 splashPos = activeWallContact ? activeWallPoint : fistPos;
+            Vector2 splashDir = activeWallContact ? activeWallNormal : attackDir;
+            SpawnDroplets(splashPos, splashDir, 4.0f, 7.5f);
+        }
+    }
+
+    private void SetNodesEnabled(bool state)
+    {
+        if (nodeRenderers == null) return;
+        for (int i = 0; i < nodeRenderers.Length; i++)
+            nodeRenderers[i].enabled = state;
+    }
+
+    private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed)
+    {
+        for (int i = 0; i < dropletCount; i++)
+        {
+            droplets[i].position = new Vector3(pos.x, pos.y, 0f);
+            dropletRenderers[i].enabled = true;
+            dropletTimer[i] = dropletLifetime * Random.Range(0.75f, 1.15f);
+
+            float angle = Random.Range(-55f, 55f) * Mathf.Deg2Rad;
+            Vector2 dir = new Vector2(
+                baseDir.x * Mathf.Cos(angle) - baseDir.y * Mathf.Sin(angle),
+                baseDir.x * Mathf.Sin(angle) + baseDir.y * Mathf.Cos(angle)
+            ).normalized;
+
+            dropletVel[i] = dir * Random.Range(minSpeed, maxSpeed);
+            dropletStartScale[i] = Random.Range(0.24f, 0.38f);
+            droplets[i].localScale = Vector3.one * dropletStartScale[i];
+        }
+    }
+
+    private void UpdateDroplets(float deltaTime)
+    {
+        if (droplets == null) return;
+
+        for (int i = 0; i < dropletCount; i++)
+        {
+            if (dropletTimer[i] <= 0f) continue;
+
+            dropletTimer[i] -= deltaTime;
+            if (dropletTimer[i] <= 0f)
+            {
+                dropletRenderers[i].enabled = false;
+                continue;
+            }
+
+            dropletVel[i] += Vector2.down * (14f * deltaTime);
+            Vector3 p = droplets[i].position;
+            p.x += dropletVel[i].x * deltaTime;
+            p.y += dropletVel[i].y * deltaTime;
+            droplets[i].position = p;
+
+            float lifeRatio = Mathf.Clamp01(dropletTimer[i] / dropletLifetime);
+            float scale = dropletStartScale[i] * lifeRatio;
+            droplets[i].localScale = new Vector3(scale, scale, 1f);
+        }
+    }
+    public void SetPunchWallAnchor(Vector2 wallPoint, Vector2 wallNormal)
+    {
+        punchHitWall = true;
+        punchWillPull = true;
+        punchWallPoint = wallPoint;
+        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
+    }
+}
+</file>
+
+<file path="Slime/SlimeMetaballAttackVisual.cs.meta">
+fileFormatVersion: 2
+guid: d6a2d07ec8ff32a4a94fabbace4bb43c
+</file>
+
+<file path="Slime/SlimeMetaballBody.cs">
+using UnityEngine;
+
+public class SlimeMetaballBody : MonoBehaviour
+{
+    [Header("Layer & Basis")]
+    [SerializeField] private string liquidLayerName = "SlimeLiquid";
     [SerializeField] private float width = 0.85f;
     [SerializeField] private float height = 0.65f;
-    [SerializeField] private int gridX = 18;
-    [SerializeField] private int gridY = 10;
+    [SerializeField] private float nodeBaseScale = 0.86f;
 
-    [Header("Pudding-Feder: Vertikal (Landung, Sprung, Bounce)")]
+    [Header("Wand-Clamping & Splat (kein Durchclippen)")]
+    [Tooltip("Leer lassen = automatisch alle festen Layer außer Slime/Liquid")]
+    [SerializeField] private LayerMask wallCollisionMask;
+    [SerializeField] private float nodeWallPaddingFactor = 0.28f;
+    [SerializeField] private float wallSplatSpread = 0.45f;
+
+    [Header("Pudding-Feder (Squash & Stretch)")]
     [SerializeField] private float stretchStiffness = 175f;
     [SerializeField] private float stretchDamping = 6.5f;
-    [SerializeField] private float bellyBulgeStrength = 0.35f;
-
-    [Header("Pudding-Feder: Horizontal (Nach vorne lehnen)")]
     [SerializeField] private float leanStiffness = 140f;
     [SerializeField] private float leanDamping = 8.5f;
     [SerializeField] private float forwardLeanAmount = 0.032f;
-    [SerializeField] private float maxForwardLean = 0.28f;
+    [SerializeField] private float maxForwardLean = 0.25f;
 
-    [Header("Luft-Form & Wand-Klatscher (Versteckte Rotation)")]
-    [Range(0f, 1f)] [SerializeField] private float airBlobRoundness = 0.65f;
-    [Range(0.15f, 0.55f)] [SerializeField] private float wallSplatSquash = 0.42f;
-    [SerializeField] private float splatMeltSpeed = 8f;
+    [Header("Glibber-Wabbeln (Nachschwingen pro Punkt)")]
+    [SerializeField] private float wobbleStiffness = 190f;
+    [SerializeField] private float wobbleDamping = 9.5f;
+    [SerializeField] private float maxWobbleOffset = 0.22f;
 
-    [Header("Zustands-Übergänge (Weiches Morphen)")]
+    [Header("Zustands-Übergänge & Ecken")]
     [SerializeField] private float formEnterSpeed = 12f;
-    [SerializeField] private float formExitSpeed = 4.5f;
+    [SerializeField] private float formExitSpeed = 5f;
     [SerializeField] private float scaleStiffness = 130f;
     [SerializeField] private float scaleDamping = 11f;
-    [Range(0f, 0.5f)] [SerializeField] private float balloonSplatStrength = 0.25f;
+    [SerializeField] private float cornerRoundRadius = 0.20f;
 
-    [Header("Mesh-Peitsche (Direkte Verformung)")]
-    [Tooltip("Wie schmal der Bereich am Körper ist, der zur Peitsche ausgezogen wird")]
-    [Range(0.25f, 1.0f)] [SerializeField] private float whipWidthFocus = 0.62f;
-    [Tooltip("Wie stark sich die Peitsche zur Spitze hin verjüngt")]
-    [Range(0.2f, 0.95f)] [SerializeField] private float whipTipPinch = 0.78f;
+    private static Sprite cachedSoftSprite;
+    private static Material cachedAdditiveMat;
 
-    [Header("Ballon-Schweben & Flummi-Kugel")]
-    [Range(0f, 0.5f)] [SerializeField] private float floatLeanMultiplier = 0.12f;
-    [Range(0.5f, 1.3f)] [SerializeField] private float balloonRoundness = 0.92f;
-    [Range(0.8f, 1.5f)] [SerializeField] private float ballRadiusMultiplier = 1.15f;
-    [Range(0f, 0.5f)] [SerializeField] private float roundTopExpand = 0.22f;
-    [Range(0f, 0.4f)] [SerializeField] private float bottomCornerLift = 0.16f;
-    [Range(0f, 0.25f)] [SerializeField] private float poleFlatten = 0.08f;
+    private Transform[] nodes;
+    private Vector2[] baseOffsets;
+    private float[] baseRadii;
+    private float[] wobbleWeights;
+    private Vector2 _midWindupWorldOffset;
 
-    [Header("Bewegung, Außen- & Innen-Ecken")]
-    [SerializeField] private float idleBreathSpeed = 3.2f;
-    [SerializeField] private float idleBreathAmount = 0.04f;
-    [SerializeField] private float cornerRoundRadius = 0.18f;
-    [Range(0f, 0.45f)] [SerializeField] private float innerCornerPull = 0.22f;
-    [Range(0f, 0.8f)] [SerializeField] private float innerCornerSlide = 0.35f;
+    private Vector3[] nodeWorldPos;
+    private Vector3[] nodeWorldVel;
+    private bool initializedWorldPos;
 
-    private Mesh _mesh;
-    private MeshRenderer _meshRenderer;
-    private MaterialPropertyBlock _propBlock;
+    private int effectiveWallMask;
+    private Transform rootTransform;
 
-    private Vector3[] _baseVertices;
-    private Vector3[] _deformedVertices;
+    private float _currentStretch;
+    private float _stretchVelocity;
+    private float _currentLeanX;
+    private float _leanVelocityX;
+    private float _currentBallBlend;
+    private float _currentFloatBlend;
+    private float _currentScaleMult = 1f;
+    private float _scaleVelocity;
 
-    private float _currentStretch = 0f;
-    private float _stretchVelocity = 0f;
-
-    private float _currentLeanX = 0f;
-    private float _leanVelocityX = 0f;
-
-    // Außen-Ecken-Status
-    private bool _wasOnOuterCorner = false;
-    private float _cornerWrapBlend = 0f;
+    // Außen-Ecken
+    private bool _wasOnOuterCorner;
+    private float _cornerWrapBlend;
     private Vector2 _lastCornerVertex;
     private Vector2 _lastNormalA = Vector2.up;
     private Vector2 _lastNormalB = Vector2.right;
     private float _smoothedCornerProgress = 0.5f;
 
-    // Innen-Ecken-Status
-    private float _innerActiveBlend = 0f;
-    private float _innerPullBlend = 0f;
+    // Innen-Ecken
+    private float _innerActiveBlend;
     private Vector2 _lastInnerVertex;
     private Vector2 _lastInnerNormalA = Vector2.up;
     private Vector2 _lastInnerNormalB = Vector2.left;
-
-    // Weiche Form-, Luft- und Splat-Übergänge
-    private float _currentAirBlend = 0f;
-    private float _splatSoftBlend = 0f;
-    private float _currentBallBlend = 0f;
-    private float _currentFloatBlend = 0f;
-    private float _currentScaleMult = 1f;
-    private float _scaleVelocity = 0f;
-
-    private static readonly int ColorPropId = Shader.PropertyToID("_Color");
 
     public float CurrentBallBlend => _currentBallBlend;
     public float CurrentFloatBlend => _currentFloatBlend;
 
     private void Awake()
     {
-        _meshRenderer = GetComponent<MeshRenderer>();
-        _propBlock = new MaterialPropertyBlock();
-        GenerateGridMesh();
+        rootTransform = transform.root;
+        ResolveWallMask();
+        BuildMetaballCluster();
     }
 
-    private void GenerateGridMesh()
+    private void ResolveWallMask()
     {
-        _mesh = new Mesh { name = "SlimeDynamicMesh" };
-        GetComponent<MeshFilter>().mesh = _mesh;
-
-        int vertCount = (gridX + 1) * (gridY + 1);
-        _baseVertices = new Vector3[vertCount];
-        _deformedVertices = new Vector3[vertCount];
-        Vector2[] uvs = new Vector2[vertCount];
-        int[] triangles = new int[gridX * gridY * 6];
-
-        int v = 0;
-        for (int y = 0; y <= gridY; y++)
+        if (wallCollisionMask.value != 0)
         {
-            float vCoord = (float)y / gridY;
-            float posY = (vCoord - 0.5f) * height;
-
-            for (int x = 0; x <= gridX; x++)
-            {
-                float uCoord = (float)x / gridX;
-                float posX = (uCoord - 0.5f) * width;
-
-                _baseVertices[v] = new Vector3(posX, posY, 0f);
-                _deformedVertices[v] = _baseVertices[v];
-                uvs[v] = new Vector2(uCoord, vCoord);
-                v++;
-            }
+            effectiveWallMask = wallCollisionMask.value;
+            return;
         }
 
-        int t = 0;
-        for (int y = 0; y < gridY; y++)
+        // Fallback: alles außer SlimeLiquid, Player, Enemy und Ignore Raycast
+        int ignore = LayerMask.GetMask(liquidLayerName, "Player", "Slime", "Enemy", "Ignore Raycast");
+        ignore |= (1 << rootTransform.gameObject.layer);
+        effectiveWallMask = ~ignore;
+    }
+
+    public static Material GetOrCreateAdditiveMaterial()
+    {
+        if (cachedAdditiveMat != null) return cachedAdditiveMat;
+        Shader s = Shader.Find("Slimily/SlimeNodeAdditive");
+        if (s != null)
+            cachedAdditiveMat = new Material(s);
+        return cachedAdditiveMat;
+    }
+
+    private void BuildMetaballCluster()
+    {
+        int layer = LayerMask.NameToLayer(liquidLayerName);
+        if (layer == -1) layer = 0;
+
+        Sprite softSprite = GetOrCreateSoftCircleSprite();
+        Material addMat = GetOrCreateAdditiveMaterial();
+
+        float hw = width * 0.38f;
+        float hh = height * 0.38f;
+
+        baseOffsets = new Vector2[]
         {
-            for (int x = 0; x < gridX; x++)
-            {
-                int bottomLeft = y * (gridX + 1) + x;
-                int bottomRight = bottomLeft + 1;
-                int topLeft = bottomLeft + (gridX + 1);
-                int topRight = topLeft + 1;
+            new Vector2( 0f,         -hh * 0.15f), // 0: Kern
+            new Vector2(-hw,         -hh * 0.68f), // 1: Fuß links außen
+            new Vector2(-hw * 0.45f, -hh * 0.68f), // 2: Fuß links mitte
+            new Vector2( 0f,         -hh * 0.68f), // 3: Fuß mitte
+            new Vector2( hw * 0.45f, -hh * 0.68f), // 4: Fuß rechts mitte
+            new Vector2( hw,         -hh * 0.68f), // 5: Fuß rechts außen
+            new Vector2(-hw * 0.75f, -hh * 0.05f), // 6: Flanke links
+            new Vector2( hw * 0.75f, -hh * 0.05f), // 7: Flanke rechts
+            new Vector2(-hw * 0.45f,  hh * 0.42f), // 8: Schulter links
+            new Vector2( hw * 0.45f,  hh * 0.42f), // 9: Schulter rechts
+            new Vector2( 0f,          hh * 0.62f), // 10: Kuppel oben
+        };
 
-                triangles[t++] = bottomLeft;
-                triangles[t++] = topLeft;
-                triangles[t++] = topRight;
+        baseRadii     = new float[] { 1.15f, 0.74f, 0.78f, 0.80f, 0.78f, 0.74f, 0.82f, 0.82f, 0.82f, 0.82f, 0.88f };
+        wobbleWeights = new float[] { 0.40f, 0.10f, 0.10f, 0.10f, 0.10f, 0.10f, 0.55f, 0.55f, 0.85f, 0.85f, 1.00f };
 
-                triangles[t++] = bottomLeft;
-                triangles[t++] = topRight;
-                triangles[t++] = bottomRight;
-            }
+        int count = baseOffsets.Length;
+        nodes = new Transform[count];
+        nodeWorldPos = new Vector3[count];
+        nodeWorldVel = new Vector3[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            GameObject nodeObj = new GameObject($"MetaballNode_{i}");
+            nodeObj.layer = layer;
+            nodeObj.transform.SetParent(transform, false);
+            nodeObj.transform.localPosition = baseOffsets[i];
+
+            var sr = nodeObj.AddComponent<SpriteRenderer>();
+            sr.sprite = softSprite;
+            if (addMat != null) sr.sharedMaterial = addMat;
+            sr.color = Color.white;
+            sr.sortingOrder = 5;
+
+            nodes[i] = nodeObj.transform;
         }
-
-        _mesh.vertices = _baseVertices;
-        _mesh.uv = uvs;
-        _mesh.triangles = triangles;
-        _mesh.RecalculateNormals();
-        _mesh.RecalculateBounds();
     }
 
     public void TriggerSquashStretch(float scaleX, float scaleY)
     {
-        float targetImpulse = (scaleY - scaleX) * 0.5f;
+        float impulse = (scaleY - scaleX) * 0.5f;
+        _currentStretch = Mathf.Clamp(_currentStretch + impulse * 0.85f, -0.58f, 0.58f);
+        _stretchVelocity += impulse * 13f;
+    }
 
-        if (targetImpulse < 0f && _currentFloatBlend > 0.25f)
-            targetImpulse -= balloonSplatStrength * _currentFloatBlend;
+    public void TriggerDirectionalImpulse(Vector2 worldDir, float impulseStrength, float stretchImpulse = 0f)
+    {
+        if (nodes == null || worldDir.sqrMagnitude < 0.001f) return;
 
-        _currentStretch = Mathf.Clamp(_currentStretch + targetImpulse * 0.75f, -0.58f, 0.58f);
-        _stretchVelocity += targetImpulse * 11f;
+        Vector3 dir3 = worldDir.normalized;
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            float w = wobbleWeights[i];
+            if (w > 0.05f)
+                nodeWorldVel[i] += dir3 * (impulseStrength * w);
+        }
+
+        if (Mathf.Abs(stretchImpulse) > 0.001f)
+        {
+            _currentStretch = Mathf.Clamp(_currentStretch + stretchImpulse * 0.5f, -0.58f, 0.58f);
+            _stretchVelocity += stretchImpulse * 10f;
+        }
+    }
+
+    public void SetMidWindup(Vector2 pullWorldDir, float amount)
+    {
+        _midWindupWorldOffset = pullWorldDir.sqrMagnitude > 0.001f
+            ? pullWorldDir.normalized * amount
+            : Vector2.zero;
+    }
+
+    public void ClearMidWindup()
+    {
+        _midWindupWorldOffset = Vector2.zero;
     }
 
     public void TriggerSurfaceSplat(bool isWallOrCeiling)
     {
         if (!isWallOrCeiling) return;
-
-        float extraBalloon = _currentFloatBlend * balloonSplatStrength;
-        float splat = Mathf.Clamp(wallSplatSquash + extraBalloon, 0.2f, 0.58f);
-
-        _currentStretch = -splat;
-        _stretchVelocity = -3.5f;
+        _currentStretch = -0.45f;
+        _stretchVelocity = -4f;
         _currentLeanX = 0f;
         _leanVelocityX = 0f;
-
-        _splatSoftBlend = Mathf.Clamp01(Mathf.Max(0.75f, _currentFloatBlend));
     }
 
     public void ResetDeformation()
@@ -2313,26 +3036,18 @@ public class SlimeMeshDeformer : MonoBehaviour
         _stretchVelocity = 0f;
         _currentLeanX = 0f;
         _leanVelocityX = 0f;
-        _wasOnOuterCorner = false;
-        _cornerWrapBlend = 0f;
-        _innerActiveBlend = 0f;
-        _innerPullBlend = 0f;
-        _currentAirBlend = 0f;
-        _splatSoftBlend = 0f;
         _currentBallBlend = 0f;
         _currentFloatBlend = 0f;
         _currentScaleMult = 1f;
         _scaleVelocity = 0f;
-        SetTintColor(Color.white);
+        _wasOnOuterCorner = false;
+        _cornerWrapBlend = 0f;
+        _innerActiveBlend = 0f;
+        _midWindupWorldOffset = Vector2.zero;
+        initializedWorldPos = false;
     }
 
-    public void SetTintColor(Color color)
-    {
-        if (_meshRenderer == null || _propBlock == null) return;
-        _meshRenderer.GetPropertyBlock(_propBlock);
-        _propBlock.SetColor(ColorPropId, color);
-        _meshRenderer.SetPropertyBlock(_propBlock);
-    }
+    public void SetTintColor(Color color) { }
 
     public void UpdateDeformation(
         float localMoveSpeedX,
@@ -2350,268 +3065,283 @@ public class SlimeMeshDeformer : MonoBehaviour
         bool isBallMode,
         bool isFloating,
         float targetScaleMult,
-        float deltaTime,
-        Vector2 whipWorldDir = default,
-        float whipLength = 0f,
-        float whipWaveAmp = 0f,
-        float whipWavePhase = 0f,
-        float whipCrackStraighten = 0f)
+        float deltaTime)
     {
-        if (_mesh == null || deltaTime <= 0.0001f) return;
+        if (nodes == null || deltaTime <= 0.0001f) return;
 
-        // 1. Vertikale Pudding-Feder
+        // 1. Federn
         float stretchForce = -stretchStiffness * _currentStretch - stretchDamping * _stretchVelocity;
         _stretchVelocity += stretchForce * deltaTime;
         _currentStretch += _stretchVelocity * deltaTime;
 
-        // 2. Horizontale Feder
-        float leanFactor = isBallMode ? 0f : Mathf.Lerp(1f, floatLeanMultiplier, _currentFloatBlend);
-        if (!isGrounded) leanFactor *= 0.45f;
-        if (hasInnerCorner) leanFactor *= Mathf.Lerp(1f, 0.35f, innerCornerProximity);
+        float leanFactor = isBallMode ? 0f : (isGrounded ? 1f : 0.4f);
+        if (hasInnerCorner) leanFactor *= 0.25f;
         float targetLean = Mathf.Clamp(localMoveSpeedX * forwardLeanAmount * leanFactor, -maxForwardLean, maxForwardLean);
         float leanForce = leanStiffness * (targetLean - _currentLeanX) - leanDamping * _leanVelocityX;
         _leanVelocityX += leanForce * deltaTime;
         _currentLeanX += _leanVelocityX * deltaTime;
 
-        // 3. Weiche Übergänge für Luft-Blob, Splat, Flummi & Ballon
-        bool isAirBlob = !isGrounded && !isBallMode && !isFloating;
-        float airRate = isAirBlob ? 11f : 8f;
-        _currentAirBlend = Mathf.Lerp(_currentAirBlend, isAirBlob ? 1f : 0f, 1f - Mathf.Exp(-airRate * deltaTime));
-        _splatSoftBlend = Mathf.Lerp(_splatSoftBlend, 0f, 1f - Mathf.Exp(-splatMeltSpeed * deltaTime));
+        // 2. Form-Blends
+        _currentBallBlend = Mathf.Lerp(_currentBallBlend, isBallMode ? 1f : 0f, 1f - Mathf.Exp(-(isBallMode ? formEnterSpeed : formExitSpeed) * deltaTime));
+        _currentFloatBlend = Mathf.Lerp(_currentFloatBlend, isFloating ? 1f : 0f, 1f - Mathf.Exp(-(isFloating ? formEnterSpeed : formExitSpeed) * deltaTime));
 
-        float ballRate = isBallMode ? formEnterSpeed : formExitSpeed;
-        float floatRate = isFloating ? formEnterSpeed : formExitSpeed;
-        _currentBallBlend = Mathf.Lerp(_currentBallBlend, isBallMode ? 1f : 0f, 1f - Mathf.Exp(-ballRate * deltaTime));
-        _currentFloatBlend = Mathf.Lerp(_currentFloatBlend, isFloating ? 1f : 0f, 1f - Mathf.Exp(-floatRate * deltaTime));
-
-        // 4. Elastische Feder für die Gesamtgröße
         float scaleForce = scaleStiffness * (targetScaleMult - _currentScaleMult) - scaleDamping * _scaleVelocity;
         _scaleVelocity += scaleForce * deltaTime;
         _currentScaleMult = Mathf.Max(0.5f, _currentScaleMult + _scaleVelocity * deltaTime);
 
-        // 5. Außen-Ecken-Übergang
+        // 3. Außen-Ecken-Übergang
         if (isOnOuterCorner && !isBallMode && !isFloating)
         {
             float clampedProg = Mathf.Clamp01(cornerProgress);
-            if (!_wasOnOuterCorner)
-                _smoothedCornerProgress = clampedProg;
-            else
-                _smoothedCornerProgress = Mathf.Lerp(_smoothedCornerProgress, clampedProg, 28f * deltaTime);
+            _smoothedCornerProgress = !_wasOnOuterCorner
+                ? clampedProg
+                : Mathf.Lerp(_smoothedCornerProgress, clampedProg, 28f * deltaTime);
 
             _lastCornerVertex = cornerVertex;
             _lastNormalA = cornerNormalA.normalized;
             _lastNormalB = cornerNormalB.normalized;
-            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 1f, 18f * deltaTime);
+            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 1f, 20f * deltaTime);
             _wasOnOuterCorner = true;
         }
         else
         {
-            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 0f, 10f * deltaTime);
+            _cornerWrapBlend = Mathf.MoveTowards(_cornerWrapBlend, 0f, 14f * deltaTime);
             _wasOnOuterCorner = false;
         }
 
-        // 6. Innen-Ecken-Übergang
+        // 3b. Innen-Ecken-Übergang (echte L-Form)
         bool useInner = hasInnerCorner && !isOnOuterCorner && !isBallMode && !isFloating;
         if (useInner)
         {
             _lastInnerVertex = innerCornerVertex;
             _lastInnerNormalA = innerNormalA.normalized;
             _lastInnerNormalB = innerNormalB.normalized;
-            _innerActiveBlend = Mathf.MoveTowards(_innerActiveBlend, 1f, 24f * deltaTime);
-            _innerPullBlend = Mathf.Lerp(_innerPullBlend, Mathf.Clamp01(innerCornerProximity), 1f - Mathf.Exp(-18f * deltaTime));
+            float targetInner = Mathf.Clamp01(innerCornerProximity);
+            _innerActiveBlend = Mathf.Lerp(_innerActiveBlend, targetInner, 1f - Mathf.Exp(-22f * deltaTime));
         }
         else
         {
-            _innerActiveBlend = Mathf.MoveTowards(_innerActiveBlend, 0f, 14f * deltaTime);
-            _innerPullBlend = Mathf.Lerp(_innerPullBlend, 0f, 1f - Mathf.Exp(-14f * deltaTime));
+            _innerActiveBlend = Mathf.Lerp(_innerActiveBlend, 0f, 1f - Mathf.Exp(-18f * deltaTime));
         }
 
-        // 7. Peitschen-Richtung in lokale Mesh-Koordinaten umrechnen
-        bool hasMeshWhip = whipLength > 0.05f && whipWorldDir.sqrMagnitude > 0.01f;
-        Vector2 localWhipDir = Vector2.zero;
-        Vector2 localWhipPerp = Vector2.zero;
-        float activeWaveAmp = whipWaveAmp * (1f - whipCrackStraighten);
-        if (hasMeshWhip)
-        {
-            Vector3 localDir3 = transform.InverseTransformDirection(new Vector3(whipWorldDir.x, whipWorldDir.y, 0f));
-            localWhipDir = new Vector2(localDir3.x, localDir3.y).normalized;
-            localWhipPerp = new Vector2(-localWhipDir.y, localWhipDir.x);
-        }
-
-        // 8. Vertices berechnen
-        float idleWeight = Mathf.Clamp01(1f - Mathf.Max(_currentBallBlend, _currentFloatBlend));
-        float breath = Mathf.Sin(Time.time * idleBreathSpeed) * idleBreathAmount * idleWeight;
+        float breath = Mathf.Sin(Time.time * 3.2f) * 0.04f * (1f - _currentBallBlend);
         float totalStretch = Mathf.Clamp(_currentStretch + breath, -0.58f, 0.58f);
-
         float scaleY = 1f + totalStretch;
-        float scaleX = 1f - totalStretch * 0.85f;
-        float halfH = height * 0.5f;
-        float halfW = width * 0.5f;
-        float avgRadius = (halfW + halfH) * 0.5f;
+        float scaleX = 1f - totalStretch * 0.8f;
 
-        Vector2 tangentA = new Vector2(_lastNormalA.y, -_lastNormalA.x);
-        float sideSign = Vector2.Dot(tangentA, _lastNormalB) >= 0f ? 1f : -1f;
+        float roundBlend = Mathf.Clamp01(Mathf.Max(_currentBallBlend, _currentFloatBlend * 0.85f));
+        if (!isGrounded && !isBallMode && !isFloating)
+            roundBlend = Mathf.Max(roundBlend, 0.55f);
+
+        float halfH = height * 0.5f;
+
+        Vector2 outerTangentA = new Vector2(_lastNormalA.y, -_lastNormalA.x);
+        float outerSideSign = Vector2.Dot(outerTangentA, _lastNormalB) >= 0f ? 1f : -1f;
         float cornerShift = (_smoothedCornerProgress - 0.5f) * (width * 0.72f);
 
-        float softBlobBlend = Mathf.Clamp01(Mathf.Max(_currentAirBlend * airBlobRoundness, _splatSoftBlend * 0.75f));
+        Vector2 innerTangentA = new Vector2(_lastInnerNormalA.y, -_lastInnerNormalA.x);
+        float innerSideSign = Vector2.Dot(innerTangentA, -_lastInnerNormalB) >= 0f ? 1f : -1f;
+        Vector2 centerRelInner = (Vector2)transform.position - _lastInnerVertex;
+        float distFromWall = Vector2.Dot(centerRelInner, _lastInnerNormalB);
+        float innerShift = -distFromWall + (width * 0.32f * _currentScaleMult);
 
-        for (int i = 0; i < _baseVertices.Length; i++)
+        Vector2 bodyCenterWorld = transform.position;
+
+        for (int i = 0; i < nodes.Length; i++)
         {
-            Vector3 p = _baseVertices[i];
+            Vector2 p = baseOffsets[i];
+            float heightWeight = Mathf.InverseLerp(-height * 0.35f, height * 0.35f, p.y);
 
-            float uNorm = p.x / halfW;
-            float vNorm = (p.y / height) + 0.5f;
-            float vCentered = (vNorm - 0.5f) * 2f;
+            Vector2 slimePos = new Vector2(
+                p.x * scaleX + _currentLeanX * (heightWeight * heightWeight),
+                (p.y + halfH) * scaleY - halfH
+            );
 
-            // A) Normale Boden-/Wandform
-            float bellyCurve = Mathf.Sin(vNorm * Mathf.PI);
-            float bulge = -totalStretch * bellyBulgeStrength * bellyCurve;
+            Vector2 roundPos = p.sqrMagnitude > 0.001f ? p.normalized * (width * 0.22f) : Vector2.zero;
+            Vector2 localTarget = Vector2.Lerp(slimePos, roundPos, roundBlend) * _currentScaleMult;
 
-            float x = p.x * (Mathf.Lerp(1f, scaleX, vNorm) + bulge);
-            float y = (p.y + halfH) * scaleY - halfH;
-
-            // B) Nach vorne lehnen
-            x += _currentLeanX * (vNorm * vNorm);
-
-            // C) Runde Basis (Luft-Blob, Splat, Ballon & Flummi)
-            float u2 = uNorm * uNorm;
-            float topMask = Mathf.Clamp01(vCentered);
-            float bottomMask = Mathf.Clamp01(-vCentered);
-
-            float roundX = uNorm * (1f + topMask * roundTopExpand - bottomMask * 0.08f);
-            float roundY = vCentered
-                         + bottomMask * u2 * bottomCornerLift
-                         - Mathf.Sign(vCentered) * (1f - u2) * poleFlatten;
-
-            Vector2 unitCircle = new Vector2(roundX, roundY);
-
-            if (softBlobBlend > 0.001f)
-            {
-                Vector2 blobPos = unitCircle * (avgRadius * 0.96f);
-                float blobX = blobPos.x * (scaleX + bulge * 0.6f);
-                float blobY = (blobPos.y + halfH) * scaleY - halfH;
-
-                x = Mathf.Lerp(x, blobX, softBlobBlend);
-                y = Mathf.Lerp(y, blobY, softBlobBlend);
-            }
-
-            if (_currentFloatBlend > 0.001f)
-            {
-                Vector2 balloonPos = unitCircle * (avgRadius * balloonRoundness);
-                balloonPos.x *= Mathf.Lerp(1f, scaleX, 0.55f);
-                balloonPos.y = (balloonPos.y + halfH) * Mathf.Lerp(1f, scaleY, 0.55f) - halfH;
-                balloonPos.x += _currentLeanX * 0.5f;
-
-                x = Mathf.Lerp(x, balloonPos.x, _currentFloatBlend);
-                y = Mathf.Lerp(y, balloonPos.y, _currentFloatBlend);
-            }
-
-            if (_currentBallBlend > 0.001f)
-            {
-                Vector2 ballPos = unitCircle * (avgRadius * ballRadiusMultiplier);
-                x = Mathf.Lerp(x, ballPos.x, _currentBallBlend);
-                y = Mathf.Lerp(y, ballPos.y, _currentBallBlend);
-            }
-
-            Vector3 finalLocalPos = new Vector3(x * _currentScaleMult, y * _currentScaleMult, 0f);
-
-            // D) Direkte Mesh-Peitsche: zieht die Angriffsseite als schwingenden Tentakel heraus
-            if (hasMeshWhip)
-            {
-                Vector2 local2D = new Vector2(finalLocalPos.x, finalLocalPos.y);
-                float along = Vector2.Dot(local2D, localWhipDir);
-                float across = Vector2.Dot(local2D, localWhipPerp);
-
-                float dirExtent = Mathf.Abs(localWhipDir.x) * halfW + Mathf.Abs(localWhipDir.y) * halfH;
-                float perpExtent = Mathf.Abs(localWhipPerp.x) * halfW + Mathf.Abs(localWhipPerp.y) * halfH;
-
-                if (along > 0f && dirExtent > 0.05f)
-                {
-                    float tAlong = Mathf.Clamp01(along / (dirExtent * _currentScaleMult));
-                    float tAcross = Mathf.Abs(across) / Mathf.Max(0.05f, perpExtent * _currentScaleMult);
-
-                    // Nur der mittlere Bereich der Angriffsseite zieht sich als Peitsche raus
-                    float widthMask = Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(tAcross / whipWidthFocus));
-                    float stretchCurve = Mathf.Pow(tAlong, 2.2f) * widthMask;
-
-                    if (stretchCurve > 0.001f)
-                    {
-                        float extraDist = Mathf.Max(0f, whipLength - dirExtent * _currentScaleMult) * stretchCurve;
-                        float wave = Mathf.Sin(stretchCurve * Mathf.PI * 2.2f - whipWavePhase)
-                                   * activeWaveAmp
-                                   * Mathf.Sin(stretchCurve * Mathf.PI);
-
-                        local2D += localWhipDir * extraDist;
-                        local2D += localWhipPerp * wave;
-                        // Zur Spitze hin verjüngen
-                        local2D -= localWhipPerp * (across * stretchCurve * whipTipPinch);
-
-                        finalLocalPos.x = local2D.x;
-                        finalLocalPos.y = local2D.y;
-                    }
-                }
-            }
-
-            // E) 90°-Schmiegen um Außen-Ecken
+            // A) Außen-Ecke
             if (_cornerWrapBlend > 0.001f && !isBallMode && !isFloating)
             {
-                float s = (x * _currentScaleMult) * sideSign + cornerShift;
-                float h = Mathf.Max(0f, (y + halfH) * _currentScaleMult);
+                float s = localTarget.x * outerSideSign + cornerShift;
+                s = Mathf.Lerp(s, cornerShift, heightWeight * 0.38f);
+                float h = Mathf.Max(0.02f, localTarget.y + halfH * _currentScaleMult);
 
                 Vector2 surfacePoint = s < 0f
                     ? _lastCornerVertex + _lastNormalB * s
                     : _lastCornerVertex - _lastNormalA * s;
 
                 float rawBlend = Mathf.Clamp01((s + cornerRoundRadius) / (2f * cornerRoundRadius));
-                float smoothBlend = Mathf.SmoothStep(0f, 1f, rawBlend);
-                Vector2 smoothNormal = Vector2.Lerp(_lastNormalA, _lastNormalB, smoothBlend).normalized;
+                Vector2 smoothNormal = Vector2.Lerp(_lastNormalA, _lastNormalB, Mathf.SmoothStep(0f, 1f, rawBlend)).normalized;
+                Vector2 wrappedWorld = surfacePoint + smoothNormal * h;
+                Vector3 wrappedLocal = transform.InverseTransformPoint(new Vector3(wrappedWorld.x, wrappedWorld.y, transform.position.z));
 
-                Vector2 worldPos = surfacePoint + smoothNormal * h;
-                Vector3 wrappedLocalPos = transform.InverseTransformPoint(new Vector3(worldPos.x, worldPos.y, transform.position.z));
-                wrappedLocalPos.z = 0f;
-
-                finalLocalPos = Vector3.Lerp(finalLocalPos, wrappedLocalPos, _cornerWrapBlend);
+                localTarget = Vector2.Lerp(localTarget, new Vector2(wrappedLocal.x, wrappedLocal.y), _cornerWrapBlend);
             }
 
-            // F) 90°-Falten in Innen-Ecken
+            // B) Innen-Ecke
             if (_innerActiveBlend > 0.001f && _cornerWrapBlend < 0.5f && !isBallMode && !isFloating)
             {
-                Vector3 worldPos3 = transform.TransformPoint(finalLocalPos);
-                Vector2 rel = new Vector2(worldPos3.x, worldPos3.y) - _lastInnerVertex;
+                float s = localTarget.x * innerSideSign + innerShift;
+                float h = Mathf.Max(0.04f, localTarget.y + halfH * _currentScaleMult);
 
-                float d1 = Vector2.Dot(rel, _lastInnerNormalA);
-                float d2 = Vector2.Dot(rel, _lastInnerNormalB);
+                Vector2 surfacePoint = _lastInnerVertex
+                    + _lastInnerNormalB * Mathf.Max(0f, -s)
+                    + _lastInnerNormalA * Mathf.Max(0f, s);
 
-                float bottomWeight = (1f - vNorm) * (1f - vNorm);
-                float centerWeight = 1f - Mathf.Abs(uNorm) * 0.45f;
-                float pull = innerCornerPull * _innerPullBlend * bottomWeight * centerWeight;
-                d1 -= pull;
-                d2 -= pull;
+                float rawBlend = Mathf.Clamp01((s + cornerRoundRadius) / (2f * cornerRoundRadius));
+                Vector2 smoothNormal = Vector2.Lerp(_lastInnerNormalA, _lastInnerNormalB, Mathf.SmoothStep(0f, 1f, rawBlend)).normalized;
 
-                float pen1 = Mathf.Max(0f, -d1);
-                float pen2 = Mathf.Max(0f, -d2);
-                d1 = Mathf.Max(0f, d1) + Mathf.Max(0f, pen2 - pen1) * innerCornerSlide;
-                d2 = Mathf.Max(0f, d2) + Mathf.Max(0f, pen1 - pen2) * innerCornerSlide;
-
-                Vector2 foldedWorld = _lastInnerVertex + _lastInnerNormalA * d1 + _lastInnerNormalB * d2;
+                Vector2 foldedWorld = surfacePoint + smoothNormal * h;
                 Vector3 foldedLocal = transform.InverseTransformPoint(new Vector3(foldedWorld.x, foldedWorld.y, transform.position.z));
-                foldedLocal.z = 0f;
 
-                finalLocalPos = Vector3.Lerp(finalLocalPos, foldedLocal, _innerActiveBlend);
+                localTarget = Vector2.Lerp(localTarget, new Vector2(foldedLocal.x, foldedLocal.y), _innerActiveBlend);
             }
 
-            _deformedVertices[i] = finalLocalPos;
+            Vector3 targetWorld = transform.TransformPoint(new Vector3(localTarget.x, localTarget.y, 0f));
+
+            // Mitte beim Ausholen gezielt nach hinten spannen (oben & unten bleiben ruhig)
+            if (_midWindupWorldOffset.sqrMagnitude > 0.0001f)
+            {
+                Vector2 pullDir = _midWindupWorldOffset.normalized;
+                float strength = Mathf.Clamp(_midWindupWorldOffset.magnitude, 0f, 0.45f);
+
+                Vector2 rel = (Vector2)targetWorld - bodyCenterWorld;
+                float along = Vector2.Dot(rel, pullDir);
+                Vector2 perp = rel - pullDir * along;
+
+                // Entlang der Schlagachse stauchen + leicht zurückziehen, quer dazu breiter machen
+                Vector2 squashed = bodyCenterWorld
+                    + pullDir * (along * (1f - strength * 0.75f) + strength * 0.35f)
+                    + perp * (1f + strength * 0.55f);
+
+                targetWorld = new Vector3(squashed.x, squashed.y, targetWorld.z);
+            }
+
+            // Welt-Feder für echtes Glibber-Wabbeln
+            float cornerDamp = 1f - Mathf.Max(_cornerWrapBlend, _innerActiveBlend) * 0.75f;
+            if (!initializedWorldPos || Vector3.Distance(nodeWorldPos[i], targetWorld) > 1.5f)
+            {
+                nodeWorldPos[i] = targetWorld;
+                nodeWorldVel[i] = Vector3.zero;
+            }
+            else
+            {
+                float w = isBallMode ? 0.15f : wobbleWeights[i] * cornerDamp;
+                if (w > 0.05f)
+                {
+                    float k = wobbleStiffness / Mathf.Lerp(0.4f, 1.25f, w);
+                    Vector3 force = (targetWorld - nodeWorldPos[i]) * k - nodeWorldVel[i] * wobbleDamping;
+                    nodeWorldVel[i] += force * deltaTime;
+                    nodeWorldPos[i] += nodeWorldVel[i] * deltaTime;
+
+                    Vector3 offset = nodeWorldPos[i] - targetWorld;
+                    if (offset.magnitude > maxWobbleOffset)
+                        nodeWorldPos[i] = targetWorld + offset.normalized * maxWobbleOffset;
+                }
+                else
+                {
+                    nodeWorldPos[i] = targetWorld;
+                    nodeWorldVel[i] = Vector3.zero;
+                }
+            }
+
+            float cornerBoost = 1f + _cornerWrapBlend * heightWeight * 0.24f;
+            float radius = nodeBaseScale * baseRadii[i] * _currentScaleMult * cornerBoost;
+
+            // C) Wand-Clamping & Splat: kein Punkt ragt in Wände, stattdessen flach verteilen
+            Vector2 clampedPos = ClampAndSplatAgainstWalls(bodyCenterWorld, nodeWorldPos[i], radius, i, ref nodeWorldVel[i]);
+            nodeWorldPos[i] = new Vector3(clampedPos.x, clampedPos.y, targetWorld.z);
+
+            nodes[i].position = nodeWorldPos[i];
+            nodes[i].localScale = new Vector3(radius, radius, 1f);
         }
 
-        _mesh.vertices = _deformedVertices;
-        _mesh.RecalculateBounds();
+        initializedWorldPos = true;
+    }
+
+    private Vector2 ClampAndSplatAgainstWalls(Vector2 center, Vector2 desiredPos, float nodeScale, int nodeIndex, ref Vector3 vel)
+    {
+        Vector2 delta = desiredPos - center;
+        float dist = delta.magnitude;
+        if (dist < 0.001f) return desiredPos;
+
+        // Einheitlicher, sicherer Radius (immer kleiner als der BoxCollider), damit die Sohle komplett flach bleibt
+        float visRadius = Mathf.Min(nodeBaseScale * 0.78f * _currentScaleMult * nodeWallPaddingFactor, 0.20f);
+        Vector2 dir = delta / dist;
+
+        // CircleCast trifft auch bei schrägem Winkel (äußere Füße) exakt die Boden-/Wandkante
+        RaycastHit2D hit = Physics2D.CircleCast(center, visRadius, dir, dist, effectiveWallMask);
+        if (hit.collider == null || hit.collider.isTrigger || hit.collider.transform.root == rootTransform)
+            return desiredPos;
+
+        // hit.centroid ist die exakte Position, an der die Kugel die Wand berührt ohne einzudringen
+        Vector2 clamped = hit.centroid;
+        float penetration = Mathf.Max(0f, dist - hit.distance);
+
+        // Weiches seitliches Verteilen beim Aufprall
+        if (penetration > 0.001f && wallSplatSpread > 0.001f)
+        {
+            Vector2 tangent = new Vector2(-hit.normal.y, hit.normal.x);
+            float tangentDot = Vector2.Dot(delta, tangent);
+            float spreadFactor = Mathf.Clamp(tangentDot / 0.18f, -1f, 1f);
+
+            float slideDist = penetration * wallSplatSpread * Mathf.Abs(spreadFactor);
+            if (slideDist > 0.001f)
+            {
+                Vector2 slideDir = tangent * Mathf.Sign(spreadFactor);
+
+                RaycastHit2D slideHit = Physics2D.CircleCast(clamped, visRadius, slideDir, slideDist, effectiveWallMask);
+                if (slideHit.collider != null && !slideHit.collider.isTrigger && slideHit.collider.transform.root != rootTransform)
+                {
+                    slideDist = Mathf.Max(0f, slideHit.distance);
+                }
+
+                clamped += slideDir * slideDist;
+            }
+        }
+
+        // Geschwindigkeit in Richtung Wand abbremsen
+        float vn = Vector2.Dot(vel, hit.normal);
+        if (vn < 0f)
+            vel -= (Vector3)(hit.normal * vn);
+
+        return clamped;
+    }
+
+    public static Sprite GetOrCreateSoftCircleSprite()
+    {
+        if (cachedSoftSprite != null) return cachedSoftSprite;
+
+        const int size = 64;
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        tex.wrapMode = TextureWrapMode.Clamp;
+
+        Vector2 center = new Vector2((size - 1) * 0.5f, (size - 1) * 0.5f);
+        float maxR = size * 0.5f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float d = Vector2.Distance(new Vector2(x, y), center) / maxR;
+                float alpha = Mathf.Clamp01(1f - d);
+                alpha = alpha * alpha * (3f - 2f * alpha);
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+            }
+        }
+
+        tex.Apply();
+        cachedSoftSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+        return cachedSoftSprite;
     }
 }
 </file>
 
-<file path="Slime/SlimeMeshDeformer.cs.meta">
+<file path="Slime/SlimeMetaballBody.cs.meta">
 fileFormatVersion: 2
-guid: 1f563ebb5e3c46745b68088c844166bf
+guid: 8106c0f9ac9447b47a3b2477102959fd
 </file>
 
 <file path="Slime/SlimeMotor.cs">
@@ -3798,169 +4528,6 @@ fileFormatVersion: 2
 guid: fddd4781ad85b354da31821c2cdb9d64
 </file>
 
-<file path="Slime/SlimeSlashVisual.cs">
-using UnityEngine;
-
-public class SlimeSlashVisual : MonoBehaviour
-{
-    [Header("Halbkreis-Slash Optik")]
-    [SerializeField] private int arcSegments = 20;
-    [SerializeField] private float arcAngle = 150f;
-    [Range(0.2f, 0.85f)] [SerializeField] private float innerRadiusRatio = 0.45f;
-    [SerializeField] private int sortingOrder = 6;
-
-    private GameObject slashObj;
-    private Mesh mesh;
-    private MeshRenderer meshRenderer;
-
-    private Vector3[] vertices;
-    private Color[] colors;
-    private int[] triangles;
-
-    private bool isPlaying;
-    private float timer;
-    private float duration;
-    private float outerRadius;
-    private Color baseColor;
-
-    private void Awake()
-    {
-        slashObj = new GameObject("SlimeSlashArc");
-        slashObj.transform.SetParent(transform, false);
-
-        MeshFilter mf = slashObj.AddComponent<MeshFilter>();
-        meshRenderer = slashObj.AddComponent<MeshRenderer>();
-
-        Shader spriteShader = Shader.Find("Sprites/Default");
-        if (spriteShader != null)
-            meshRenderer.material = new Material(spriteShader);
-
-        meshRenderer.sortingOrder = sortingOrder;
-
-        mesh = new Mesh { name = "SlimeSlashMesh" };
-        mf.mesh = mesh;
-
-        int vertCount = (arcSegments + 1) * 2;
-        vertices = new Vector3[vertCount];
-        colors = new Color[vertCount];
-        triangles = new int[arcSegments * 6];
-
-        int t = 0;
-        for (int i = 0; i < arcSegments; i++)
-        {
-            int root = i * 2;
-            triangles[t++] = root;
-            triangles[t++] = root + 1;
-            triangles[t++] = root + 3;
-
-            triangles[t++] = root;
-            triangles[t++] = root + 3;
-            triangles[t++] = root + 2;
-        }
-
-        mesh.vertices = vertices;
-        mesh.colors = colors;
-        mesh.triangles = triangles;
-        meshRenderer.enabled = false;
-    }
-
-    public void Play(Vector2 localOffset, Vector2 dir, float radius, float swingDuration, Color color, float flipSign)
-    {
-        isPlaying = true;
-        timer = 0f;
-        duration = Mathf.Max(0.05f, swingDuration);
-        outerRadius = Mathf.Max(0.4f, radius);
-        baseColor = color;
-
-        float angleDeg = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
-        slashObj.transform.localPosition = new Vector3(localOffset.x, localOffset.y, 0f);
-        slashObj.transform.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
-        slashObj.transform.localScale = new Vector3(1f, flipSign >= 0f ? 1f : -1f, 1f);
-
-        meshRenderer.enabled = true;
-        UpdateMesh(0f);
-    }
-
-    public void Hide()
-    {
-        isPlaying = false;
-        if (meshRenderer != null)
-            meshRenderer.enabled = false;
-    }
-
-    public void Tick(float deltaTime, Vector2 localOffset)
-    {
-        if (!isPlaying) return;
-
-        slashObj.transform.localPosition = new Vector3(localOffset.x, localOffset.y, 0f);
-
-        timer += deltaTime;
-        float progress = Mathf.Clamp01(timer / duration);
-
-        if (progress >= 1f)
-        {
-            Hide();
-            return;
-        }
-
-        UpdateMesh(progress);
-    }
-
-    private void UpdateMesh(float progress)
-    {
-        float halfArcRad = (arcAngle * 0.5f) * Mathf.Deg2Rad;
-        float innerRadius = outerRadius * innerRadiusRatio;
-
-        // Schnelles Aufziehen (0 -> 0.45), danach zieht der Schweif nach und blendet aus
-        float head = Mathf.Clamp01(progress / 0.45f);
-        float tail = Mathf.Clamp01((progress - 0.25f) / 0.75f);
-        float globalFade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.45f) / 0.55f));
-
-        for (int i = 0; i <= arcSegments; i++)
-        {
-            float u = (float)i / arcSegments;
-            // Sichtbares Fenster entlang des Bogens
-            float uClamped = Mathf.Lerp(tail, head, u);
-            float angle = Mathf.Lerp(-halfArcRad, halfArcRad, uClamped);
-
-            float cos = Mathf.Cos(angle);
-            float sin = Mathf.Sin(angle);
-
-            // Sichel-Form: an beiden Enden spitz, in der Mitte dick
-            float crescent = Mathf.Sin(u * Mathf.PI);
-            float rOuter = outerRadius;
-            float rInner = Mathf.Lerp(outerRadius, innerRadius, crescent);
-
-            int vIdx = i * 2;
-            vertices[vIdx] = new Vector3(cos * rInner, sin * rInner, 0f);
-            vertices[vIdx + 1] = new Vector3(cos * rOuter, sin * rOuter, 0f);
-
-            // Außenkante hell & knackig, Innenkante weich auslaufend
-            float outerAlpha = baseColor.a * globalFade * Mathf.Clamp01(crescent * 1.6f);
-            float innerAlpha = outerAlpha * 0.12f;
-
-            Color outerCol = Color.Lerp(baseColor, Color.white, 0.35f);
-            outerCol.a = outerAlpha;
-
-            Color innerCol = baseColor;
-            innerCol.a = innerAlpha;
-
-            colors[vIdx] = innerCol;
-            colors[vIdx + 1] = outerCol;
-        }
-
-        mesh.vertices = vertices;
-        mesh.colors = colors;
-        mesh.RecalculateBounds();
-    }
-}
-</file>
-
-<file path="Slime/SlimeSlashVisual.cs.meta">
-fileFormatVersion: 2
-guid: 005d47555cd90874b85797f2b783ce69
-</file>
-
 <file path="Slime/SlimeState.cs">
 using UnityEngine;
 
@@ -4052,7 +4619,7 @@ public class SlimeVisuals : MonoBehaviour
     private SlimeAbilities abilities;
     private Transform visualTransform;
     private SlimeData data;
-    private SlimeMeshDeformer meshDeformer;
+    private SlimeMetaballBody meshDeformer;
 
     private float currentBallRollAngle = 0f;
     private bool wasGrounded = false;
@@ -4065,9 +4632,9 @@ public class SlimeVisuals : MonoBehaviour
         data = slimeData;
 
         if (visualTransform != null)
-            meshDeformer = visualTransform.GetComponent<SlimeMeshDeformer>();
+            meshDeformer = visualTransform.GetComponent<SlimeMetaballBody>();
         if (meshDeformer == null)
-            meshDeformer = GetComponentInChildren<SlimeMeshDeformer>();
+            meshDeformer = GetComponentInChildren<SlimeMetaballBody>();
     }
 
     public void ResetVisuals()
@@ -4221,292 +4788,6 @@ public class SlimeVisuals : MonoBehaviour
 <file path="Slime/SlimeVisuals.cs.meta">
 fileFormatVersion: 2
 guid: 378c1cf68c25f574fb4c423cba6e2d3a
-</file>
-
-<file path="Slime/SlimeWhipAttack.cs">
-using System.Collections.Generic;
-using UnityEngine;
-
-public class SlimeWhipAttack : MonoBehaviour
-{
-    private const float HalfArcCos = 0.2588f; // cos(75°) -> entspricht exakt 150° Halbkreis
-
-    private SlimeController controller;
-    private SlimeData data;
-
-    private bool isActive;
-    private float timer;
-    private float totalDuration;
-    private float attackRange;
-    private Vector2 attackDir;
-    private float flipSign = 1f;
-
-    private readonly HashSet<Collider2D> hitEnemies = new HashSet<Collider2D>();
-
-    public bool IsActive => isActive;
-
-    public void Initialize(SlimeController slimeController, SlimeData slimeData)
-    {
-        controller = slimeController;
-        data = slimeData;
-    }
-
-    public void HandleInput()
-    {
-        if (controller == null || isActive) return;
-
-        if (controller.Input.HasBufferedAttack && controller.Abilities.CanUseWhipAttack())
-        {
-            controller.Input.ConsumeAttackBuffer();
-
-            if (TryResolveDirection(out Vector2 dir))
-                StartSlash(dir);
-        }
-    }
-
-    public void Cancel()
-    {
-        isActive = false;
-        hitEnemies.Clear();
-        controller?.SlashVisual?.Hide();
-    }
-
-    public void Tick(float deltaTime)
-    {
-        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
-        controller.SlashVisual?.Tick(deltaTime, localOffset);
-
-        if (!isActive) return;
-
-        timer += deltaTime;
-        if (timer >= totalDuration)
-        {
-            isActive = false;
-            return;
-        }
-
-        // Aktives Trefferfenster während der ersten 65 % des Schwungs
-        if (timer <= totalDuration * 0.65f)
-            CheckArcEnemyHits();
-    }
-
-    private void StartSlash(Vector2 dir)
-    {
-        isActive = true;
-        timer = 0f;
-        attackDir = dir;
-        flipSign = -flipSign;
-        hitEnemies.Clear();
-
-        float ext = (data != null && data.whipExtendDuration > 0.02f) ? data.whipExtendDuration : 0.08f;
-        float ret = (data != null && data.whipRetractDuration > 0.02f) ? data.whipRetractDuration : 0.08f;
-        totalDuration = ext + ret;
-        attackRange = (data != null && data.whipAttackRange > 0.5f) ? data.whipAttackRange : 2.2f;
-
-        controller.Abilities.ConsumeWhipAttack();
-
-        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
-        Color slashColor = data != null ? data.whipColor : new Color(1f, 0.55f, 0.78f, 0.95f);
-        controller.SlashVisual?.Play(localOffset, dir, attackRange, totalDuration, slashColor, flipSign);
-
-        // Sofort im ersten Frame prüfen, damit sich der Schlag super direkt anfühlt
-        CheckArcEnemyHits();
-
-        if (Mathf.Abs(dir.x) > 0.5f)
-            controller.Visuals.ApplySquashAndStretch(1.18f, 0.86f);
-        else
-            controller.Visuals.ApplySquashAndStretch(0.86f, 1.18f);
-    }
-
-    private void CheckArcEnemyHits()
-    {
-        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
-        if (enemyMask.value == 0) return;
-
-        Vector2 origin = GetOrigin();
-        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
-        int damage = (data != null && data.whipAttackDamage > 0) ? data.whipAttackDamage : 1;
-
-        Collider2D[] hits = Physics2D.OverlapCircleAll(origin, attackRange, enemyMask);
-        bool hitAnythingNew = false;
-
-        foreach (var col in hits)
-        {
-            if (col == null || col.gameObject == controller.gameObject)
-                continue;
-
-            if (hitEnemies.Contains(col))
-                continue;
-
-            Vector2 closest = col.ClosestPoint(origin);
-            Vector2 toTarget = closest - origin;
-            float dist = toTarget.magnitude;
-
-            // Prüfen, ob der Gegner im 150°-Halbkreis vor dem Slime liegt
-            if (dist > 0.05f && Vector2.Dot(toTarget / dist, attackDir) < HalfArcCos)
-                continue;
-
-            // Keine Wand zwischen Slime und Gegner?
-            RaycastHit2D wallBlock = Physics2D.Linecast(origin, closest, solidMask);
-            if (wallBlock.collider != null && wallBlock.collider != col)
-                continue;
-
-            hitEnemies.Add(col);
-            hitAnythingNew = true;
-
-            IDamageable damageable = col.GetComponentInParent<IDamageable>();
-            damageable?.TakeDamage(damage, attackDir);
-        }
-
-        if (hitAnythingNew)
-            ApplyHitRecoil();
-    }
-
-    private void ApplyHitRecoil()
-    {
-        // Pogo-Bounce bei Treffer nach unten in der Luft
-        if (!controller.Motor.IsGrounded && attackDir.y < -0.5f)
-        {
-            float pogoVel = (data != null && data.whipPogoUpVelocity > 1f) ? data.whipPogoUpVelocity : 13.5f;
-            controller.Motor.Velocity = new Vector2(controller.Motor.Velocity.x, pogoVel);
-            controller.Abilities.ResetAllCharges();
-            controller.Visuals.ApplySquashAndStretch(0.8f, 1.24f);
-            return;
-        }
-
-        // Leichter seitlicher Rückstoß (nicht an Wand/Decke)
-        if (Mathf.Abs(attackDir.x) > 0.5f && (!controller.Motor.IsGrounded || controller.Motor.EffectiveSurfaceNormal.y > 0.5f))
-        {
-            float recoil = (data != null && data.whipSideRecoilSpeed >= 0f) ? data.whipSideRecoilSpeed : 3.5f;
-            controller.Motor.Velocity = new Vector2(-attackDir.x * recoil, controller.Motor.Velocity.y);
-        }
-    }
-
-    private bool TryResolveDirection(out Vector2 resolvedDir)
-    {
-        Vector2 aim = controller.Input.RawAimInput;
-        if (aim.sqrMagnitude > 0.04f)
-        {
-            if (Mathf.Abs(aim.y) > Mathf.Abs(aim.x))
-                resolvedDir = new Vector2(0f, Mathf.Sign(aim.y));
-            else
-                resolvedDir = new Vector2(Mathf.Sign(aim.x), 0f);
-        }
-        else
-        {
-            Vector2 facing = controller.Abilities.LastFacingDirection;
-            if (Mathf.Abs(facing.y) > Mathf.Abs(facing.x))
-                resolvedDir = new Vector2(0f, Mathf.Sign(facing.y));
-            else
-                resolvedDir = new Vector2(facing.x >= 0f ? 1f : -1f, 0f);
-        }
-
-        // Direkt IN die eigene Haftfläche -> nichts passiert
-        if (controller.Motor.IsGrounded)
-        {
-            Vector2 normal = controller.Motor.SnapToCardinal(controller.Motor.EffectiveSurfaceNormal);
-            if (Vector2.Dot(resolvedDir, normal) < -0.5f)
-                return false;
-        }
-
-        return true;
-    }
-
-    private Vector2 GetOrigin()
-    {
-        return (Vector2)controller.transform.position
-             + (controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero);
-    }
-}
-</file>
-
-<file path="Slime/SlimeWhipAttack.cs.meta">
-fileFormatVersion: 2
-guid: cba899d924ae313478b77961e4ca9644
-</file>
-
-<file path="Slime/SlimeWhipAttackVisual.cs">
-using UnityEngine;
-
-public class SlimeWhipAttackVisual : MonoBehaviour
-{
-    [Header("Peitschen-Optik")]
-    [SerializeField] private int segmentCount = 14;
-    [SerializeField] private int sortingOrder = 5;
-
-    private LineRenderer lineRenderer;
-
-    private void Awake()
-    {
-        // Eigenes Child-Objekt, damit es keinen Konflikt mit dem LineRenderer von SlimeGrappleVisual gibt
-        GameObject lineObj = new GameObject("WhipAttackLine");
-        lineObj.transform.SetParent(transform, false);
-
-        lineRenderer = lineObj.AddComponent<LineRenderer>();
-        lineRenderer.positionCount = segmentCount;
-        lineRenderer.useWorldSpace = true;
-        lineRenderer.numCapVertices = 6;
-        lineRenderer.numCornerVertices = 4;
-        lineRenderer.sortingOrder = sortingOrder;
-
-        // Breite Basis -> dünner Schaft -> leichte Tropfen-Spitze
-        AnimationCurve widthCurve = new AnimationCurve(
-            new Keyframe(0.0f, 0.28f),
-            new Keyframe(0.25f, 0.14f),
-            new Keyframe(0.75f, 0.08f),
-            new Keyframe(0.92f, 0.15f),
-            new Keyframe(1.0f, 0.04f)
-        );
-        lineRenderer.widthCurve = widthCurve;
-
-        Shader spriteShader = Shader.Find("Sprites/Default");
-        if (spriteShader != null)
-            lineRenderer.material = new Material(spriteShader);
-
-        lineRenderer.enabled = false;
-    }
-
-    public void Show(Color color)
-    {
-        if (lineRenderer == null) return;
-        lineRenderer.positionCount = segmentCount;
-        lineRenderer.startColor = color;
-        lineRenderer.endColor = color;
-        lineRenderer.enabled = true;
-    }
-
-    public void UpdateWhip(Vector2 origin, Vector2 dir, float currentLength, float waveAmplitude, float wavePhase, float crackStraighten)
-    {
-        if (lineRenderer == null || !lineRenderer.enabled) return;
-
-        if (lineRenderer.positionCount != segmentCount)
-            lineRenderer.positionCount = segmentCount;
-
-        Vector2 perp = new Vector2(-dir.y, dir.x);
-        float amp = waveAmplitude * (1f - crackStraighten);
-
-        for (int i = 0; i < segmentCount; i++)
-        {
-            float t = (float)i / (segmentCount - 1);
-            float envelope = Mathf.Sin(t * Mathf.PI);
-            float wave = Mathf.Sin(t * Mathf.PI * 2.2f - wavePhase) * amp * envelope;
-
-            Vector2 pos = origin + dir * (currentLength * t) + perp * wave;
-            lineRenderer.SetPosition(i, new Vector3(pos.x, pos.y, 0f));
-        }
-    }
-
-    public void Hide()
-    {
-        if (lineRenderer != null)
-            lineRenderer.enabled = false;
-    }
-}
-</file>
-
-<file path="Slime/SlimeWhipAttackVisual.cs.meta">
-fileFormatVersion: 2
-guid: 3398fac438ee8064a893096b8295300f
 </file>
 
 <file path="Slime/TestEnemy.cs">

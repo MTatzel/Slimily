@@ -2,67 +2,67 @@ using UnityEngine;
 
 public class SlimeMetaballAttackVisual : MonoBehaviour
 {
-    private enum VisualMode { None, Whip, Punch, PunchPull }
+    private enum HookMode { None, Extending, Pulling }
 
     [Header("Allgemein")]
     [SerializeField] private string liquidLayerName = "SlimeLiquid";
-    [SerializeField] private int segmentCount = 16;
+    [SerializeField] private int hookSegments = 16;
+    [SerializeField] private int maxSpitVisuals = 6;
 
-    [Header("Peitsche (Whip)")]
-    [SerializeField] private float arcAngle = 185f;
-    [SerializeField] private float arcRoundness = 1.15f;
-    [SerializeField] private float whipBaseScale = 0.56f;
-    [SerializeField] private float whipTipScale = 0.64f;
-    [SerializeField] private float foreshorteningBoost = 1.38f;
-    [SerializeField] private float whipLag = 0.45f;
-    [SerializeField] private float waveStrength = 0.24f;
+    [Header("Greif-Peitsche (L2)")]
+    [SerializeField] private float hookArmScale = 0.46f;
+    [SerializeField] private float hookTipScale = 0.88f;
+    [SerializeField] private float hookWallPaddingFactor = 0.25f;
 
-    [Header("Faust (Punch)")]
-    [SerializeField] private float punchArmScale = 0.48f;
-    [SerializeField] private float punchFistScale = 0.90f;
-    [SerializeField] private float fistWallPaddingFactor = 0.25f;
+    [Header("Ground-Pound-Meteor")]
+    [SerializeField] private int meteorSegments = 6;
+    [SerializeField] private float meteorTailLength = 0.95f;
+    [SerializeField] private float meteorBaseScale = 0.92f;
 
     [Header("Spritzer (Droplets)")]
-    [SerializeField] private int dropletCount = 4;
+    [SerializeField] private int dropletCount = 6;
     [SerializeField] private float dropletLifetime = 0.26f;
 
-    private Transform[] nodes;
-    private SpriteRenderer[] nodeRenderers;
+    // Greif-Peitsche Pool
+    private Transform[] hookNodes;
+    private SpriteRenderer[] hookRenderers;
 
-    private Transform spitNode;
-    private SpriteRenderer spitRenderer;
-    private Transform spitTailNode;
-    private SpriteRenderer spitTailRenderer;
-    private float spitVisualScale = 0.8f;
+    // Spuck-Tropfen Pool (3 Metaball-Punkte pro Tropfen -> echter Mini-Slime)
+    private Transform[,] spitNodes;
+    private SpriteRenderer[,] spitRenderers;
 
+    // Ground-Pound-Meteor Pool
+    private Transform[] meteorNodes;
+    private SpriteRenderer[] meteorRenderers;
+
+    // Spritzer Pool
     private Transform[] droplets;
     private SpriteRenderer[] dropletRenderers;
     private Vector2[] dropletVel;
     private float[] dropletTimer;
     private float[] dropletStartScale;
 
-    private VisualMode currentMode = VisualMode.None;
+    private HookMode currentHookMode = HookMode.None;
     private bool dropletsSpawned;
     private float timer;
     private float duration;
     private float maxRange;
-    private Vector2 attackDir;
+    private Vector2 hookDir;
     private Vector2 perpDir;
 
-    // Wand-Treffer fürs Punch-Visual
-    private LayerMask punchWallMask;
-    private bool punchHitWall;
-    private bool punchWillPull;
-    private float punchExtendTime;
-    private Vector2 punchWallPoint;
-    private Vector2 punchWallNormal;
+    private LayerMask hookWallMask;
+    private bool hookHitTarget;
+    private bool hookWillPull;
+    private float hookExtendTime;
+    private Vector2 hookAnchorPoint;
+    private Vector2 hookAnchorNormal;
 
     private void Awake()
     {
-        BuildPool();
+        BuildPools();
     }
 
-    private void BuildPool()
+    private void BuildPools()
     {
         int layer = LayerMask.NameToLayer(liquidLayerName);
         if (layer == -1) layer = 0;
@@ -70,15 +70,23 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         Sprite softSprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
         Material addMat = SlimeMetaballBody.GetOrCreateAdditiveMaterial();
 
-        nodes = new Transform[segmentCount];
-        nodeRenderers = new SpriteRenderer[segmentCount];
-        for (int i = 0; i < segmentCount; i++)
+        hookNodes = new Transform[hookSegments];
+        hookRenderers = new SpriteRenderer[hookSegments];
+        for (int i = 0; i < hookSegments; i++)
+            hookNodes[i] = CreateNode($"HookNode_{i}", layer, softSprite, addMat, 6, out hookRenderers[i]);
+
+        spitNodes = new Transform[maxSpitVisuals, 3];
+        spitRenderers = new SpriteRenderer[maxSpitVisuals, 3];
+        for (int i = 0; i < maxSpitVisuals; i++)
         {
-            nodes[i] = CreateNode($"AttackNode_{i}", layer, softSprite, addMat, 6, out nodeRenderers[i]);
+            for (int n = 0; n < 3; n++)
+                spitNodes[i, n] = CreateNode($"Spit_{i}_Node_{n}", layer, softSprite, addMat, 6, out spitRenderers[i, n]);
         }
 
-        spitNode = CreateNode("SpitProjectileNode", layer, softSprite, addMat, 6, out spitRenderer);
-        spitTailNode = CreateNode("SpitTailNode", layer, softSprite, addMat, 6, out spitTailRenderer);
+        meteorNodes = new Transform[meteorSegments];
+        meteorRenderers = new SpriteRenderer[meteorSegments];
+        for (int i = 0; i < meteorSegments; i++)
+            meteorNodes[i] = CreateNode($"GroundPoundMeteor_{i}", layer, softSprite, addMat, 6, out meteorRenderers[i]);
 
         droplets = new Transform[dropletCount];
         dropletRenderers = new SpriteRenderer[dropletCount];
@@ -86,9 +94,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         dropletTimer = new float[dropletCount];
         dropletStartScale = new float[dropletCount];
         for (int i = 0; i < dropletCount; i++)
-        {
-            droplets[i] = CreateNode($"AttackDroplet_{i}", layer, softSprite, addMat, 6, out dropletRenderers[i]);
-        }
+            droplets[i] = CreateNode($"SplashDroplet_{i}", layer, softSprite, addMat, 6, out dropletRenderers[i]);
     }
 
     private Transform CreateNode(string nodeName, int layer, Sprite sprite, Material mat, int sortOrder, out SpriteRenderer sr)
@@ -107,303 +113,318 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         return obj.transform;
     }
 
-    public void PlayWhip(Vector2 localOffset, Vector2 dir, float radius, float swingDuration, float flipSign)
+    // =========================================================================
+    // SPUCK-TROPFEN (3-PUNKTE MINI-SLIME)
+    // =========================================================================
+
+    public void SyncSpitDroplet(
+        int index,
+        bool active,
+        Vector2 worldPos,
+        Vector2 velocity,
+        Vector2 surfaceNormal,
+        float radius,
+        bool isResting,
+        bool isReturning,
+        float restAge)
     {
-        currentMode = VisualMode.Whip;
-        dropletsSpawned = false;
-        timer = 0f;
-        duration = Mathf.Max(0.12f, swingDuration);
-        maxRange = Mathf.Max(0.6f, radius);
-        attackDir = dir.normalized;
-        perpDir = new Vector2(-attackDir.y, attackDir.x) * (flipSign >= 0f ? 1f : -1f);
+        if (spitNodes == null || index < 0 || index >= maxSpitVisuals) return;
 
-        SetNodesEnabled(true);
-        UpdateWhip((Vector2)transform.position + localOffset, 0f);
-    }
-
-    public void PlayPunch(
-        Vector2 localOffset,
-        Vector2 dir,
-        float range,
-        float punchDuration,
-        LayerMask wallMask,
-        bool hitWall = false,
-        Vector2 wallPoint = default,
-        Vector2 wallNormal = default,
-        bool willPull = false,
-        float extendTime = 0.055f)
-    {
-        currentMode = VisualMode.Punch;
-        dropletsSpawned = false;
-        timer = 0f;
-        duration = Mathf.Max(0.10f, punchDuration);
-        maxRange = Mathf.Max(0.18f, range);
-        attackDir = dir.normalized;
-        perpDir = new Vector2(-attackDir.y, attackDir.x);
-
-        punchWallMask = wallMask;
-        punchHitWall = hitWall;
-        punchWillPull = willPull;
-        punchExtendTime = Mathf.Max(0.03f, extendTime);
-        punchWallPoint = wallPoint;
-        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
-
-        SetNodesEnabled(true);
-        UpdatePunch((Vector2)transform.position + localOffset, 0f);
-    }
-
-    public void CancelPunchPull()
-    {
-        punchWillPull = false;
-    }
-
-    public void UpdatePunchPull(Vector2 origin, Vector2 anchorPoint)
-    {
-        currentMode = VisualMode.PunchPull;
-        SetNodesEnabled(true);
-
-        float wallOffset = punchFistScale * fistWallPaddingFactor;
-        Vector2 surfaceFistPos = anchorPoint + punchWallNormal * wallOffset;
-        Vector2 wallTangent = new Vector2(-punchWallNormal.y, punchWallNormal.x);
-
-        for (int i = 0; i < segmentCount; i++)
+        if (!active)
         {
-            float t = (float)i / (segmentCount - 1);
+            for (int n = 0; n < 3; n++) spitRenderers[index, n].enabled = false;
+            return;
+        }
 
-            if (i < segmentCount - 3)
+        for (int n = 0; n < 3; n++) spitRenderers[index, n].enabled = true;
+
+        float baseScale = Mathf.Max(0.42f, radius * 3.2f);
+
+if (isResting)
+        {
+            // Gelandet: eng überlappende Basis-Punkte -> komplett gerade Auflagefläche ohne U-Knick
+            Vector2 norm = surfaceNormal.sqrMagnitude > 0.01f ? surfaceNormal.normalized : Vector2.up;
+            Vector2 tangent = new Vector2(-norm.y, norm.x);
+
+            float impactWobble = Mathf.Exp(-restAge * 6.5f) * Mathf.Cos(restAge * 26f) * 0.22f;
+            float idleBreath = Mathf.Sin(Time.time * 8f + index * 1.7f) * 0.05f;
+            float squash = Mathf.Clamp(impactWobble + idleBreath, -0.25f, 0.28f);
+
+            float scaleFactor = baseScale / 0.64f;
+            float spread = (0.075f + squash * 0.06f) * scaleFactor;
+            float domeHeight = (0.075f - squash * 0.06f) * scaleFactor;
+            float baseOffset = 0.03f * scaleFactor;
+
+            Vector2 leftBase = worldPos + norm * baseOffset - tangent * spread;
+            Vector2 rightBase = worldPos + norm * baseOffset + tangent * spread;
+            Vector2 dome = worldPos + norm * (baseOffset + domeHeight);
+
+            spitNodes[index, 0].position = new Vector3(leftBase.x, leftBase.y, 0f);
+            spitNodes[index, 0].localScale = Vector3.one * (baseScale * 0.86f);
+
+            spitNodes[index, 1].position = new Vector3(rightBase.x, rightBase.y, 0f);
+            spitNodes[index, 1].localScale = Vector3.one * (baseScale * 0.86f);
+
+            spitNodes[index, 2].position = new Vector3(dome.x, dome.y, 0f);
+            spitNodes[index, 2].localScale = Vector3.one * (baseScale * 0.90f);
+        }
+        else
+        {
+            // Im Flug / Rückfluss: 3 überlappende Punkte als flüssiger Kometen-Tropfen
+            float scale = isReturning ? baseScale * 0.88f : baseScale;
+            Vector2 backDir = velocity.sqrMagnitude > 0.25f ? -velocity.normalized : Vector2.left;
+
+            spitNodes[index, 0].position = new Vector3(worldPos.x, worldPos.y, 0f);
+            spitNodes[index, 0].localScale = Vector3.one * scale;
+
+            Vector2 midPos = worldPos + backDir * (scale * 0.22f);
+            spitNodes[index, 1].position = new Vector3(midPos.x, midPos.y, 0f);
+            spitNodes[index, 1].localScale = Vector3.one * (scale * 0.78f);
+
+            Vector2 tailPos = worldPos + backDir * (scale * 0.42f);
+            spitNodes[index, 2].position = new Vector3(tailPos.x, tailPos.y, 0f);
+            spitNodes[index, 2].localScale = Vector3.one * (scale * 0.56f);
+        }
+    }
+
+    // =========================================================================
+    // GROUND-POUND-METEOR (GESCHLOSSENER KOMETER-SCHWEIF NACH OBEN)
+    // =========================================================================
+
+    public void SetGroundPoundVisual(bool active, Vector2 origin, bool isDiving)
+    {
+        if (meteorNodes == null) return;
+
+        for (int i = 0; i < meteorNodes.Length; i++)
+        {
+            meteorRenderers[i].enabled = active;
+            if (!active) continue;
+
+            float t = (float)i / Mathf.Max(1, meteorNodes.Length - 1);
+
+            if (!isDiving)
             {
-                Vector2 pos = Vector2.Lerp(origin, surfaceFistPos, t);
-                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
-                float armWidth = Mathf.Lerp(punchArmScale * 1.2f, punchArmScale * 0.85f, t);
-                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+                // Windup: kompakt & dicht aufgeladen
+                Vector2 pos = origin + Vector2.up * (t * 0.22f);
+                meteorNodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float scale = Mathf.Lerp(meteorBaseScale * 0.95f, meteorBaseScale * 0.65f, t);
+                meteorNodes[i].localScale = new Vector3(scale, scale, 1f);
             }
             else
             {
-                int fistIdx = i - (segmentCount - 3);
-                Vector2 offset = fistIdx == 0 ? Vector2.zero
-                               : fistIdx == 1 ? wallTangent * 0.17f
-                               : -wallTangent * 0.17f;
-
-                nodes[i].position = new Vector3(surfaceFistPos.x + offset.x, surfaceFistPos.y + offset.y, 0f);
-                float scale = fistIdx == 0 ? punchFistScale * 0.88f : punchFistScale * 0.68f;
-                nodes[i].localScale = new Vector3(scale, scale, 1f);
+                // Sturzflug: wuchtige, geschlossene Masse unten + dichter Schweif nach oben
+                Vector2 pos = origin + Vector2.down * 0.10f + Vector2.up * (t * meteorTailLength);
+                meteorNodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float scale = Mathf.Lerp(meteorBaseScale, meteorBaseScale * 0.48f, t);
+                meteorNodes[i].localScale = new Vector3(scale, scale, 1f);
             }
         }
     }
 
-    public void HideAttack()
+    // =========================================================================
+    // GREIF-PEITSCHE (L2)
+    // =========================================================================
+
+    public void PlayHook(
+        Vector2 localOffset,
+        Vector2 dir,
+        float range,
+        float hookDuration,
+        LayerMask wallMask,
+        bool hitTarget = false,
+        Vector2 anchorPoint = default,
+        Vector2 anchorNormal = default,
+        bool willPull = false,
+        float extendTime = 0.055f)
     {
-        currentMode = VisualMode.None;
-        punchWillPull = false;
-        SetNodesEnabled(false);
+        currentHookMode = HookMode.Extending;
+        dropletsSpawned = false;
+        timer = 0f;
+        duration = Mathf.Max(0.10f, hookDuration);
+        maxRange = Mathf.Max(0.18f, range);
+        hookDir = dir.normalized;
+        perpDir = new Vector2(-hookDir.y, hookDir.x);
+
+        hookWallMask = wallMask;
+        hookHitTarget = hitTarget;
+        hookWillPull = willPull;
+        hookExtendTime = Mathf.Max(0.03f, extendTime);
+        hookAnchorPoint = anchorPoint;
+        hookAnchorNormal = anchorNormal.sqrMagnitude > 0.01f ? anchorNormal.normalized : -hookDir;
+
+        SetHookNodesEnabled(true);
+        UpdateHookExtending((Vector2)transform.position + localOffset, 0f);
     }
 
-    public void ShowSpit(Vector2 worldPos, float radius)
+    public void SetHookAnchor(Vector2 anchorPoint, Vector2 anchorNormal)
     {
-        spitVisualScale = Mathf.Max(0.45f, radius * 4.2f);
-        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
-        spitNode.localScale = Vector3.one * spitVisualScale;
-        spitRenderer.enabled = true;
-
-        spitTailNode.position = spitNode.position;
-        spitTailNode.localScale = Vector3.one * (spitVisualScale * 0.65f);
-        spitTailRenderer.enabled = true;
+        hookHitTarget = true;
+        hookWillPull = true;
+        hookAnchorPoint = anchorPoint;
+        hookAnchorNormal = anchorNormal.sqrMagnitude > 0.01f ? anchorNormal.normalized : -hookDir;
     }
 
-    public void UpdateSpit(Vector2 worldPos, Vector2 velocity)
+    public void UpdateHookPull(Vector2 origin, Vector2 anchorPoint)
     {
-        if (!spitRenderer.enabled) return;
-        spitNode.position = new Vector3(worldPos.x, worldPos.y, 0f);
+        currentHookMode = HookMode.Pulling;
+        SetHookNodesEnabled(true);
 
-        Vector2 backDir = velocity.sqrMagnitude > 0.1f ? -velocity.normalized : Vector2.left;
-        Vector2 tailPos = worldPos + backDir * (spitVisualScale * 0.22f);
-        spitTailNode.position = new Vector3(tailPos.x, tailPos.y, 0f);
+        float wallOffset = hookTipScale * hookWallPaddingFactor;
+        Vector2 surfaceTipPos = anchorPoint + hookAnchorNormal * wallOffset;
+        Vector2 tangent = new Vector2(-hookAnchorNormal.y, hookAnchorNormal.x);
+
+        int armCount = hookSegments - 3;
+        for (int i = 0; i < hookSegments; i++)
+        {
+            if (i < armCount)
+            {
+                float armT = (float)i / Mathf.Max(1, armCount - 1);
+                Vector2 pos = Vector2.Lerp(origin, surfaceTipPos, armT * 0.95f);
+                hookNodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(hookArmScale * 1.15f, hookArmScale * 0.85f, armT);
+                hookNodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+            }
+            else
+            {
+                int tipIdx = i - armCount;
+                Vector2 offset = tipIdx == 0 ? Vector2.zero
+                               : tipIdx == 1 ? tangent * 0.16f
+                               : -tangent * 0.16f;
+
+                hookNodes[i].position = new Vector3(surfaceTipPos.x + offset.x, surfaceTipPos.y + offset.y, 0f);
+                float scale = tipIdx == 0 ? hookTipScale * 0.88f : hookTipScale * 0.68f;
+                hookNodes[i].localScale = new Vector3(scale, scale, 1f);
+            }
+        }
     }
 
-    public void HideSpit()
+    public void HideHook()
     {
-        if (spitRenderer != null) spitRenderer.enabled = false;
-        if (spitTailRenderer != null) spitTailRenderer.enabled = false;
+        currentHookMode = HookMode.None;
+        hookWillPull = false;
+        SetHookNodesEnabled(false);
     }
 
-    public void SpawnSpitSplash(Vector2 hitPoint, Vector2 hitNormal)
+    public void SpawnSplash(Vector2 pos, Vector2 baseDir)
     {
-        SpawnDroplets(hitPoint, hitNormal.sqrMagnitude > 0.1f ? hitNormal.normalized : Vector2.up, 3.5f, 7.0f);
+        Vector2 dir = baseDir.sqrMagnitude > 0.05f ? baseDir.normalized : Vector2.up;
+        SpawnDroplets(pos, dir, 3.5f, 7.2f);
     }
 
     public void Tick(float deltaTime, Vector2 localOffset)
     {
         UpdateDroplets(deltaTime);
 
-        if (currentMode == VisualMode.None || currentMode == VisualMode.PunchPull) return;
+        if (currentHookMode != HookMode.Extending) return;
 
         timer += deltaTime;
         float progress = Mathf.Clamp01(timer / duration);
 
-        // Sicherheits-Abbruch, damit der Arm niemals hängenbleiben kann
-        if ((!punchWillPull && progress >= 1f) || timer > duration + 0.4f)
+        if ((!hookWillPull && progress >= 1f) || timer > duration + 0.4f)
         {
-            HideAttack();
+            HideHook();
             return;
         }
 
-        Vector2 origin = (Vector2)transform.position + localOffset;
-        if (currentMode == VisualMode.Whip)
-            UpdateWhip(origin, progress);
-        else if (currentMode == VisualMode.Punch)
-            UpdatePunch(origin, progress);
+        UpdateHookExtending((Vector2)transform.position + localOffset, progress);
     }
 
-    private void UpdateWhip(Vector2 origin, float progress)
-    {
-        float halfArcRad = (arcAngle * 0.5f) * Mathf.Deg2Rad;
-        float extend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.18f));
-        float retract = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.72f) / 0.28f));
-        float lengthFactor = extend * retract;
-        float sweepP = Mathf.SmoothStep(0f, 1f, progress);
-
-        Vector2 tipPos = origin;
-        Vector2 tipDir = attackDir;
-
-        for (int i = 0; i < segmentCount; i++)
-        {
-            float t = (float)i / (segmentCount - 1);
-            float delayedP = Mathf.Clamp01((sweepP - t * whipLag) / Mathf.Max(0.1f, 1f - whipLag * 0.5f));
-            float angle = Mathf.Lerp(-halfArcRad, halfArcRad, delayedP);
-
-            float cos = Mathf.Cos(angle);
-            float sin = Mathf.Sin(angle);
-
-            Vector2 dirAtNode = (attackDir * cos + perpDir * (sin * arcRoundness)).normalized;
-            float currentDist = maxRange * lengthFactor * t;
-
-            float wave = Mathf.Sin(t * Mathf.PI * 1.4f - progress * 8f) * waveStrength * Mathf.Sin(t * Mathf.PI) * lengthFactor;
-            Vector2 nodePerp = new Vector2(-dirAtNode.y, dirAtNode.x);
-
-            Vector2 pos = origin + dirAtNode * currentDist + nodePerp * wave;
-            nodes[i].position = new Vector3(pos.x, pos.y, 0f);
-
-            float depthScale = Mathf.Lerp(0.68f, foreshorteningBoost, Mathf.Clamp01(cos));
-            float profile = t < 0.76f
-                ? Mathf.Lerp(whipBaseScale, whipBaseScale * 0.55f, t / 0.76f)
-                : Mathf.Lerp(whipBaseScale * 0.55f, whipTipScale, (t - 0.76f) / 0.24f);
-
-            float finalScale = profile * depthScale * Mathf.Clamp01(lengthFactor * 1.4f);
-            nodes[i].localScale = new Vector3(finalScale, finalScale, 1f);
-
-            if (i == segmentCount - 1) { tipPos = pos; tipDir = dirAtNode; }
-        }
-
-        if (!dropletsSpawned && progress >= 0.48f)
-        {
-            dropletsSpawned = true;
-            SpawnDroplets(tipPos, (tipDir + perpDir * 0.6f).normalized, 4.0f, 7.5f);
-        }
-    }
-
-   private void UpdatePunch(Vector2 origin, float progress)
+    private void UpdateHookExtending(Vector2 origin, float progress)
     {
         float reach;
-        if (punchWillPull)
+        if (hookWillPull)
         {
-            reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / punchExtendTime));
+            reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / hookExtendTime));
         }
         else if (progress < 0.16f)
         {
-            // Blitzschnelles Rausschießen
-            float maxReach = punchHitWall ? 1.0f : 1.05f;
+            float maxReach = hookHitTarget ? 1.0f : 1.05f;
             reach = Mathf.SmoothStep(0f, maxReach, progress / 0.16f);
         }
-        else if (progress < 0.58f)
+        else if (progress < 0.56f)
         {
-            // Langes Stehenbleiben (Hang-Time) für spürbaren Impact
-            float maxReach = punchHitWall ? 1.0f : 1.05f;
-            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.16f) / 0.42f);
+            float maxReach = hookHitTarget ? 1.0f : 1.05f;
+            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.16f) / 0.40f);
         }
         else
         {
-            // Elastisches Zurückschnellen
-            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.58f) / 0.42f);
+            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.56f) / 0.44f);
         }
 
-        float wallPad = punchFistScale * fistWallPaddingFactor;
-        Vector2 fistPos;
-        bool activeWallContact = punchHitWall;
-        Vector2 activeWallPoint = punchWallPoint;
-        Vector2 activeWallNormal = punchWallNormal;
+        float wallPad = hookTipScale * hookWallPaddingFactor;
+        Vector2 tipPos;
+        bool activeContact = hookHitTarget;
+        Vector2 activePoint = hookAnchorPoint;
+        Vector2 activeNormal = hookAnchorNormal;
 
-        if (punchWillPull && punchHitWall)
+        if (hookWillPull && hookHitTarget)
         {
-            Vector2 targetTip = punchWallPoint + punchWallNormal * wallPad;
-            fistPos = Vector2.Lerp(origin, targetTip, reach);
+            Vector2 targetTip = hookAnchorPoint + hookAnchorNormal * wallPad;
+            tipPos = Vector2.Lerp(origin, targetTip, reach);
         }
         else
         {
             float desiredDist = maxRange * reach;
-            fistPos = origin + attackDir * desiredDist;
+            tipPos = origin + hookDir * desiredDist;
 
-            if (desiredDist > 0.05f && punchWallMask.value != 0)
+            if (desiredDist > 0.05f && hookWallMask.value != 0)
             {
-                RaycastHit2D liveHit = Physics2D.CircleCast(origin, 0.14f, attackDir, desiredDist, punchWallMask);
+                RaycastHit2D liveHit = Physics2D.CircleCast(origin, 0.14f, hookDir, desiredDist, hookWallMask);
                 if (liveHit.collider != null && !liveHit.collider.isTrigger)
                 {
-                    activeWallContact = true;
-                    activeWallPoint = liveHit.point;
-                    activeWallNormal = liveHit.normal.sqrMagnitude > 0.01f ? liveHit.normal.normalized : -attackDir;
-                    fistPos = activeWallPoint + activeWallNormal * wallPad;
+                    activeContact = true;
+                    activePoint = liveHit.point;
+                    activeNormal = liveHit.normal.sqrMagnitude > 0.01f ? liveHit.normal.normalized : -hookDir;
+                    tipPos = activePoint + activeNormal * wallPad;
                 }
             }
         }
 
-        float wallSplat = activeWallContact ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
-        Vector2 spreadAxis = activeWallContact ? new Vector2(-activeWallNormal.y, activeWallNormal.x) : perpDir;
+        float splat = activeContact ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
+        Vector2 spreadAxis = activeContact ? new Vector2(-activeNormal.y, activeNormal.x) : perpDir;
 
-        int armCount = segmentCount - 3;
-
-        for (int i = 0; i < segmentCount; i++)
+        int armCount = hookSegments - 3;
+        for (int i = 0; i < hookSegments; i++)
         {
             if (i < armCount)
             {
-                // Arm läuft sauber von 0% bis 95% direkt in die Faust hinein -> keine abgerissene Kugel mehr
                 float armT = (float)i / Mathf.Max(1, armCount - 1);
-                Vector2 pos = Vector2.Lerp(origin, fistPos, armT * 0.95f);
-                nodes[i].position = new Vector3(pos.x, pos.y, 0f);
-                float armWidth = Mathf.Lerp(punchArmScale * 1.15f, punchArmScale * 0.88f, armT) * Mathf.Clamp01(reach * 1.5f);
-                nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
+                Vector2 pos = Vector2.Lerp(origin, tipPos, armT * 0.95f);
+                hookNodes[i].position = new Vector3(pos.x, pos.y, 0f);
+                float armWidth = Mathf.Lerp(hookArmScale * 1.15f, hookArmScale * 0.88f, armT) * Mathf.Clamp01(reach * 1.5f);
+                hookNodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
             }
             else
             {
-                int fistIdx = i - armCount;
-                float sideSpread = Mathf.Lerp(0.09f, 0.18f, wallSplat);
-                float backOffset = Mathf.Lerp(0.05f, 0.0f, wallSplat);
+                int tipIdx = i - armCount;
+                float sideSpread = Mathf.Lerp(0.09f, 0.17f, splat);
+                float backOffset = Mathf.Lerp(0.05f, 0.0f, splat);
 
-                Vector2 offset = fistIdx == 0 ? Vector2.zero
-                               : fistIdx == 1 ? spreadAxis * sideSpread - attackDir * backOffset
-                               : -spreadAxis * sideSpread - attackDir * backOffset;
+                Vector2 offset = tipIdx == 0 ? Vector2.zero
+                               : tipIdx == 1 ? spreadAxis * sideSpread - hookDir * backOffset
+                               : -spreadAxis * sideSpread - hookDir * backOffset;
 
-                nodes[i].position = new Vector3(fistPos.x + offset.x, fistPos.y + offset.y, 0f);
-                float fistBoost = fistIdx == 0
-                    ? Mathf.Lerp(punchFistScale, punchFistScale * 0.88f, wallSplat)
-                    : Mathf.Lerp(punchFistScale * 0.78f, punchFistScale * 0.72f, wallSplat);
-                float scale = fistBoost * Mathf.Clamp01(reach * 1.3f);
-                nodes[i].localScale = new Vector3(scale, scale, 1f);
+                hookNodes[i].position = new Vector3(tipPos.x + offset.x, tipPos.y + offset.y, 0f);
+                float tipBoost = tipIdx == 0
+                    ? Mathf.Lerp(hookTipScale, hookTipScale * 0.88f, splat)
+                    : Mathf.Lerp(hookTipScale * 0.78f, hookTipScale * 0.72f, splat);
+                float scale = tipBoost * Mathf.Clamp01(reach * 1.3f);
+                hookNodes[i].localScale = new Vector3(scale, scale, 1f);
             }
         }
 
-        if (!dropletsSpawned && ((punchWillPull && timer >= punchExtendTime * 0.9f) || (!punchWillPull && (activeWallContact || progress >= 0.16f))))
+        if (!dropletsSpawned && ((hookWillPull && timer >= hookExtendTime * 0.9f) || (!hookWillPull && (activeContact || progress >= 0.16f))))
         {
             dropletsSpawned = true;
-            Vector2 splashPos = activeWallContact ? activeWallPoint : fistPos;
-            Vector2 splashDir = activeWallContact ? activeWallNormal : attackDir;
-            SpawnDroplets(splashPos, splashDir, 4.0f, 7.5f);
+            SpawnDroplets(activeContact ? activePoint : tipPos, activeContact ? activeNormal : hookDir, 3.8f, 7.2f);
         }
     }
 
-    private void SetNodesEnabled(bool state)
+    private void SetHookNodesEnabled(bool state)
     {
-        if (nodeRenderers == null) return;
-        for (int i = 0; i < nodeRenderers.Length; i++)
-            nodeRenderers[i].enabled = state;
+        if (hookRenderers == null) return;
+        for (int i = 0; i < hookRenderers.Length; i++)
+            hookRenderers[i].enabled = state;
     }
 
     private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed)
@@ -421,7 +442,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             ).normalized;
 
             dropletVel[i] = dir * Random.Range(minSpeed, maxSpeed);
-            dropletStartScale[i] = Random.Range(0.24f, 0.38f);
+            dropletStartScale[i] = Random.Range(0.24f, 0.36f);
             droplets[i].localScale = Vector3.one * dropletStartScale[i];
         }
     }
@@ -451,12 +472,5 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             float scale = dropletStartScale[i] * lifeRatio;
             droplets[i].localScale = new Vector3(scale, scale, 1f);
         }
-    }
-    public void SetPunchWallAnchor(Vector2 wallPoint, Vector2 wallNormal)
-    {
-        punchHitWall = true;
-        punchWillPull = true;
-        punchWallPoint = wallPoint;
-        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
     }
 }

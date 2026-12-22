@@ -14,10 +14,10 @@ Shader "Slimily/SlimeMetaball"
         _Softness ("Kanten-Glaettung", Range(0.005, 0.08)) = 0.02
 
         [Header(Gelee und Blaeschen)]
-        _BubbleScale ("Blasen-Raster", Range(10.0, 50.0)) = 24.0
-        _BubbleAmount ("Blasendichte", Range(0.0, 1.0)) = 0.65
-        _BubbleSize ("Blasengroesse", Range(0.08, 0.38)) = 0.22
-        _BubbleSpeed ("Blasengeschwindigkeit", Range(0.1, 2.0)) = 0.45
+        _BubbleScale ("Blasen-Raster", Range(20.0, 250.0)) = 120.0
+        _BubbleAmount ("Blasendichte", Range(0.0, 1.0)) = 0.45
+        _BubbleSize ("Blasengroesse", Range(0.05, 0.35)) = 0.18
+        _BubbleSpeed ("Blasengeschwindigkeit", Range(0.1, 5.0)) = 1.4
         _GlossStrength ("Glanz-Staerke", Range(0.0, 1.0)) = 0.75
         _GrainIntensity ("Aquarell-Koernung", Range(0.0, 0.12)) = 0.04
     }

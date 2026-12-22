@@ -39,7 +39,7 @@ public class SlimeVisuals : MonoBehaviour
             meshDeformer.TriggerSquashStretch(scaleX, scaleY);
     }
 
-    public void UpdateVisuals(float invincibilityTimer, bool isBlobActive = false)
+    public void UpdateVisuals(float invincibilityTimer, float massScaleMultiplier = 1f)
     {
         transform.rotation = Quaternion.identity;
         if (visualTransform == null || motor == null || motor.BoxCollider == null) return;
@@ -72,7 +72,7 @@ public class SlimeVisuals : MonoBehaviour
         else
         {
             Vector2 desiredVisualNormal = motor.TargetSurfaceNormal;
-            if (isFloating)
+            if (isFloating || (abilities != null && abilities.IsGroundPounding))
             {
                 desiredVisualNormal = Vector2.up;
             }
@@ -132,11 +132,8 @@ public class SlimeVisuals : MonoBehaviour
                 targetScaleMult = (data != null && data.ballModeScaleMultiplier > 0.5f) ? data.ballModeScaleMultiplier : 0.88f;
             }
 
-            if (isBlobActive)
-            {
-                float shrink = (data != null && data.blobShrinkScaleMultiplier > 0.3f) ? data.blobShrinkScaleMultiplier : 0.80f;
-                targetScaleMult *= shrink;
-            }
+            // Masse-Verlust durch Spucken
+            targetScaleMult *= Mathf.Clamp(massScaleMultiplier, 0.55f, 1.0f);
 
             meshDeformer.UpdateDeformation(
                 localSpeedX,
