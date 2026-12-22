@@ -513,6 +513,33 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &642918566 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 8481861206022137923, guid: 66fb2742fa5438d49908285641667ac8, type: 3}
+  m_PrefabInstance: {fileID: 898087556}
+  m_PrefabAsset: {fileID: 0}
+--- !u!114 &642918572
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 642918566}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a1715e2830463464bb507910f775d0ec, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SlimeEyes
+  eyeOffset: {x: 0, y: 0.06}
+  eyeSpacing: 0.22
+  eyeScale: 0.13
+  eyeColor: {r: 0.18, g: 0.04, b: 0.12, a: 1}
+  sortingOrder: 15
+  lookLeadAmount: 0.06
+  lookSmoothSpeed: 10
+  blinkIntervalMin: 3
+  blinkIntervalMax: 6.5
+  blinkDuration: 0.13
 --- !u!1 &789623097
 GameObject:
   m_ObjectHideFlags: 0
@@ -772,6 +799,9 @@ PrefabInstance:
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
     m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: 8481861206022137923, guid: 66fb2742fa5438d49908285641667ac8, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 642918572}
     - targetCorrespondingSourceObject: {fileID: 6310567557099821872, guid: 66fb2742fa5438d49908285641667ac8, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1096989284}
@@ -1011,6 +1041,11 @@ MonoBehaviour:
   width: 0.85
   height: 0.65
   nodeBaseScale: 0.82
+  wallCollisionMask:
+    serializedVersion: 2
+    m_Bits: 0
+  nodeWallPaddingFactor: 0.28
+  wallSplatSpread: 0.45
   stretchStiffness: 175
   stretchDamping: 6.5
   leanStiffness: 140

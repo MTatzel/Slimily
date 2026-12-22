@@ -20,10 +20,21 @@ public class SlimeAttackController : MonoBehaviour
     [SerializeField] private float punchRadius = 0.34f;
     [SerializeField] private float punchDuration = 0.22f;
 
+    [Header("Faust-Impact & Körper-Feedback")]
+    [Tooltip("Kurzes Ausholen/Spannen vor dem Schlag (0 = sofort)")]
+    [SerializeField] private float punchWindupDuration = 0.085f;
+    [Tooltip("Wie weit sich die Mitte beim Ausholen nach hinten wölbt (in Unity-Units)")]
+    [SerializeField] private float punchWindupPullStrength = 0.28f;
+    [SerializeField] private float punchLaunchSnapStrength = 8.0f;
+    [SerializeField] private float punchCatchRecoilStrength = 7.0f;
+
     [Header("Faust-Wandziehen (Switch)")]
     [Tooltip("Wenn aktiv, klebt die Faust an klebbaren Wänden/Decken und zieht den Slime heran")]
     public bool pullToStickySurface = true;
     [SerializeField] private float punchExtendToWallTime = 0.055f;
+    [Tooltip("0 = komplett starr in der Luft beim Treffer, 0.12 = fast starr mit minimalem Rest-Schwung")]
+    [Range(0f, 0.4f)]
+    [SerializeField] private float wallHitVelocityDamping = 0.12f;
     [SerializeField] private float punchPullSpeed = 24f;
     [SerializeField] private float punchMaxPullDuration = 0.35f;
 
@@ -35,8 +46,11 @@ public class SlimeAttackController : MonoBehaviour
 
     private SlimeController controller;
     private SlimeData data;
+    private SlimeMetaballBody metaballBody;
 
     private bool isActive;
+    private bool isWindingUp;
+    private float windupTimer;
     private float timer;
     private float totalDuration;
     private float currentRange;
@@ -59,18 +73,20 @@ public class SlimeAttackController : MonoBehaviour
 
     private readonly HashSet<Collider2D> hitEnemies = new HashSet<Collider2D>();
 
-    public bool IsActive => isActive;
+    public bool IsActive => isActive || isWindingUp;
     public bool IsPulling => isPulling;
+    public bool ControlsPhysics => isPulling || (isActive && willPullToWall);
 
     public void Initialize(SlimeController slimeController, SlimeData slimeData)
     {
         controller = slimeController;
         data = slimeData;
+        metaballBody = controller.GetComponentInChildren<SlimeMetaballBody>();
     }
 
     public void HandleInput()
     {
-        if (controller == null || isActive || isPulling) return;
+        if (controller == null || isActive || isWindingUp || isPulling) return;
 
         if (controller.Input.HasBufferedAttack && controller.Abilities.CanUseWhipAttack())
         {
@@ -84,9 +100,11 @@ public class SlimeAttackController : MonoBehaviour
     public void Cancel()
     {
         isActive = false;
+        isWindingUp = false;
         willPullToWall = false;
         isPulling = false;
         hitEnemies.Clear();
+        metaballBody?.ClearMidWindup();
         controller?.AttackVisual?.HideAttack();
     }
 
@@ -96,6 +114,23 @@ public class SlimeAttackController : MonoBehaviour
         controller.AttackVisual?.Tick(deltaTime, localOffset);
 
         TickSpitProjectile(deltaTime);
+
+        // Phase 0: Mitte spannt sich kontinuierlich nach hinten und hält die Spannung bis zum Abschuss
+        if (isWindingUp)
+        {
+            windupTimer += deltaTime;
+            float t = Mathf.Clamp01(windupTimer / Mathf.Max(0.001f, punchWindupDuration));
+            float eased = 1f - (1f - t) * (1f - t);
+            metaballBody?.SetMidWindup(-attackDir, punchWindupPullStrength * eased);
+
+            if (windupTimer >= punchWindupDuration)
+            {
+                isWindingUp = false;
+                metaballBody?.ClearMidWindup();
+                LaunchPunch();
+            }
+            return;
+        }
 
         // Phase 2: Slime wird zur klebenden Faust gezogen
         if (isPulling)
@@ -125,9 +160,39 @@ public class SlimeAttackController : MonoBehaviour
             return;
         }
 
+        // Live-Wandcheck während die Faust noch ausgefahren ist -> zieht auch ran, wenn man sich auf die Wand zubewegt
+        if (activeStyle == SlimeAttackStyle.Punch && pullToStickySurface && !willPullToWall && hitEnemies.Count == 0 && timer <= totalDuration * 0.52f)
+        {
+            float progress = Mathf.Clamp01(timer / totalDuration);
+            float reach = progress < 0.22f ? Mathf.SmoothStep(0f, 1.0f, progress / 0.22f) : 1.0f;
+            float checkDist = currentRange * reach;
+
+            Vector2 origin = GetOrigin();
+            LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+            RaycastHit2D liveWall = Physics2D.CircleCast(origin, 0.14f, attackDir, checkDist, solidMask);
+
+            if (liveWall.collider != null && liveWall.distance > 0.35f && controller.Motor.CanAttachTo(liveWall.normal, liveWall.collider))
+            {
+                wallAnchorPoint = liveWall.point;
+                wallAnchorNormal = controller.Motor.SnapToCardinal(liveWall.normal);
+                controller.Motor.Velocity *= wallHitVelocityDamping;
+                controller.AttackVisual?.SetPunchWallAnchor(wallAnchorPoint, wallAnchorNormal);
+                BeginWallPull();
+                return;
+            }
+        }
+
         if (timer >= totalDuration)
         {
             isActive = false;
+            willPullToWall = false;
+            controller.AttackVisual?.HideAttack();
+
+            // Faust schnellt zurück in den Körper -> Slime fängt die Masse sichtbar ab
+            if (activeStyle == SlimeAttackStyle.Punch)
+            {
+                metaballBody?.TriggerDirectionalImpulse(-attackDir, punchCatchRecoilStrength, -0.32f);
+            }
             return;
         }
 
@@ -140,6 +205,12 @@ public class SlimeAttackController : MonoBehaviour
 
     public void PhysicsTick()
     {
+        if (isActive && willPullToWall)
+        {
+            controller.Motor.Velocity = Vector2.Lerp(controller.Motor.Velocity, Vector2.zero, 14f * Time.fixedDeltaTime);
+            return;
+        }
+
         if (!isPulling) return;
 
         Vector2 toAnchor = wallAnchorPoint - GetOrigin();
@@ -155,6 +226,7 @@ public class SlimeAttackController : MonoBehaviour
         flipSign = -flipSign;
         willPullToWall = false;
         isPulling = false;
+        isWindingUp = false;
         hitEnemies.Clear();
 
         controller.Abilities.ConsumeWhipAttack();
@@ -167,11 +239,10 @@ public class SlimeAttackController : MonoBehaviour
             return;
         }
 
-        isActive = true;
-        timer = 0f;
-
         if (activeStyle == SlimeAttackStyle.Whip)
         {
+            isActive = true;
+            timer = 0f;
             float ext = (data != null && data.whipExtendDuration > 0.02f) ? data.whipExtendDuration : 0.14f;
             float ret = (data != null && data.whipRetractDuration > 0.02f) ? data.whipRetractDuration : 0.16f;
             totalDuration = ext + ret;
@@ -179,39 +250,61 @@ public class SlimeAttackController : MonoBehaviour
 
             controller.AttackVisual?.PlayWhip(localOffset, dir, currentRange, totalDuration, flipSign);
             CheckWhipHits();
+
+            if (Mathf.Abs(dir.x) > 0.5f)
+                controller.Visuals.ApplySquashAndStretch(1.22f, 0.82f);
+            else
+                controller.Visuals.ApplySquashAndStretch(0.82f, 1.22f);
         }
         else if (activeStyle == SlimeAttackStyle.Punch)
         {
-            totalDuration = punchDuration;
-            currentRange = punchRange;
-
-            // Prüfen, ob eine Wand im Weg ist -> Faust geht nicht durch Wände!
-            Vector2 origin = GetOrigin();
-            LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
-            RaycastHit2D wallHit = Physics2D.CircleCast(origin, 0.14f, dir, punchRange, solidMask);
-
-            bool hitWall = wallHit.collider != null && wallHit.distance > 0.05f;
-            if (hitWall)
+            if (punchWindupDuration > 0.005f)
             {
-                currentRange = Mathf.Max(0.18f, wallHit.distance);
-                wallAnchorPoint = wallHit.point;
-                wallAnchorNormal = controller.Motor.SnapToCardinal(wallHit.normal);
-
-                // Nur heranziehen, wenn Switch an + Oberfläche klebbar + genug Abstand
-                if (pullToStickySurface && wallHit.distance > 0.35f && controller.Motor.CanAttachTo(wallHit.normal, wallHit.collider))
-                {
-                    willPullToWall = true;
-                }
+                isWindingUp = true;
+                windupTimer = 0f;
             }
+            else
+            {
+                LaunchPunch();
+            }
+        }
+    }
 
-            controller.AttackVisual?.PlayPunch(localOffset, dir, currentRange, totalDuration, hitWall, wallAnchorPoint, wallAnchorNormal, willPullToWall, punchExtendToWallTime);
-            CheckPunchHits();
+    private void LaunchPunch()
+    {
+        isActive = true;
+        timer = 0f;
+        totalDuration = punchDuration;
+        currentRange = punchRange;
+
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        Vector2 origin = GetOrigin();
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+        RaycastHit2D wallHit = Physics2D.CircleCast(origin, 0.14f, attackDir, punchRange, solidMask);
+
+        bool hitWall = wallHit.collider != null && wallHit.distance > 0.05f;
+        if (hitWall)
+        {
+            currentRange = Mathf.Max(0.18f, wallHit.distance);
+            wallAnchorPoint = wallHit.point;
+            wallAnchorNormal = controller.Motor.SnapToCardinal(wallHit.normal);
+
+            if (pullToStickySurface && wallHit.distance > 0.35f && controller.Motor.CanAttachTo(wallHit.normal, wallHit.collider))
+            {
+                willPullToWall = true;
+                controller.Motor.Velocity *= wallHitVelocityDamping;
+            }
         }
 
-        if (Mathf.Abs(dir.x) > 0.5f)
-            controller.Visuals.ApplySquashAndStretch(1.22f, 0.82f);
-        else
-            controller.Visuals.ApplySquashAndStretch(0.82f, 1.22f);
+        controller.AttackVisual?.PlayPunch(
+            localOffset, attackDir, currentRange, totalDuration,
+            solidMask, hitWall, wallAnchorPoint, wallAnchorNormal,
+            willPullToWall, punchExtendToWallTime);
+
+        CheckPunchHits();
+
+        // Wuchtiges Nach-vorne-Schnellen beim Abschuss
+        metaballBody?.TriggerDirectionalImpulse(attackDir, punchLaunchSnapStrength, 0.35f);
     }
 
     private void BeginWallPull()
@@ -364,8 +457,8 @@ public class SlimeAttackController : MonoBehaviour
 
         if (hitAnythingNew)
         {
-            // Gegner getroffen -> nicht stattdessen an eine Wand dahinter ziehen
             willPullToWall = false;
+            controller.AttackVisual?.CancelPunchPull();
             ApplyHitRecoil();
         }
     }

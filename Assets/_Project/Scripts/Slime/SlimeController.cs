@@ -134,6 +134,13 @@ public class SlimeController : MonoBehaviour
 
     private void FixedUpdate()
     {
+        if (AttackController != null && AttackController.ControlsPhysics)
+        {
+            AttackController.PhysicsTick();
+            Motor.MoveAndResolveCollisions(Motor.Velocity * Time.fixedDeltaTime, false, Input.MoveInput);
+            return;
+        }
+
         StateMachine.FixedUpdate();
         bool isGroundedMode = StateMachine.CurrentState == GroundedState
                               || (StateMachine.CurrentState == RamAttackState && RamAttackState.StayGrounded);

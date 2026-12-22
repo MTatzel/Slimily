@@ -18,8 +18,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [SerializeField] private float waveStrength = 0.24f;
 
     [Header("Faust (Punch)")]
-    [SerializeField] private float punchArmScale = 0.30f;
-    [SerializeField] private float punchFistScale = 0.82f;
+    [SerializeField] private float punchArmScale = 0.48f;
+    [SerializeField] private float punchFistScale = 0.90f;
     [SerializeField] private float fistWallPaddingFactor = 0.25f;
 
     [Header("Spritzer (Droplets)")]
@@ -50,6 +50,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     private Vector2 perpDir;
 
     // Wand-Treffer fürs Punch-Visual
+    private LayerMask punchWallMask;
     private bool punchHitWall;
     private bool punchWillPull;
     private float punchExtendTime;
@@ -125,6 +126,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         Vector2 dir,
         float range,
         float punchDuration,
+        LayerMask wallMask,
         bool hitWall = false,
         Vector2 wallPoint = default,
         Vector2 wallNormal = default,
@@ -139,6 +141,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         attackDir = dir.normalized;
         perpDir = new Vector2(-attackDir.y, attackDir.x);
 
+        punchWallMask = wallMask;
         punchHitWall = hitWall;
         punchWillPull = willPull;
         punchExtendTime = Mathf.Max(0.03f, extendTime);
@@ -149,12 +152,16 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         UpdatePunch((Vector2)transform.position + localOffset, 0f);
     }
 
+    public void CancelPunchPull()
+    {
+        punchWillPull = false;
+    }
+
     public void UpdatePunchPull(Vector2 origin, Vector2 anchorPoint)
     {
         currentMode = VisualMode.PunchPull;
         SetNodesEnabled(true);
 
-        // Faust exakt vor der Wand positionieren und flach daran kleben lassen
         float wallOffset = punchFistScale * fistWallPaddingFactor;
         Vector2 surfaceFistPos = anchorPoint + punchWallNormal * wallOffset;
         Vector2 wallTangent = new Vector2(-punchWallNormal.y, punchWallNormal.x);
@@ -187,6 +194,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     public void HideAttack()
     {
         currentMode = VisualMode.None;
+        punchWillPull = false;
         SetNodesEnabled(false);
     }
 
@@ -232,7 +240,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         timer += deltaTime;
         float progress = Mathf.Clamp01(timer / duration);
 
-        if (!punchWillPull && progress >= 1f)
+        // Sicherheits-Abbruch, damit der Arm niemals hängenbleiben kann
+        if ((!punchWillPull && progress >= 1f) || timer > duration + 0.4f)
         {
             HideAttack();
             return;
@@ -292,53 +301,79 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         }
     }
 
-    private void UpdatePunch(Vector2 origin, float progress)
+   private void UpdatePunch(Vector2 origin, float progress)
     {
         float reach;
         if (punchWillPull)
         {
             reach = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(timer / punchExtendTime));
         }
-        else if (progress < 0.22f)
+        else if (progress < 0.16f)
         {
-            float maxReach = punchHitWall ? 1.0f : 1.06f;
-            reach = Mathf.SmoothStep(0f, maxReach, progress / 0.22f);
+            // Blitzschnelles Rausschießen
+            float maxReach = punchHitWall ? 1.0f : 1.05f;
+            reach = Mathf.SmoothStep(0f, maxReach, progress / 0.16f);
         }
-        else if (progress < 0.52f)
+        else if (progress < 0.58f)
         {
-            float maxReach = punchHitWall ? 1.0f : 1.06f;
-            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.22f) / 0.30f);
+            // Langes Stehenbleiben (Hang-Time) für spürbaren Impact
+            float maxReach = punchHitWall ? 1.0f : 1.05f;
+            reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.16f) / 0.42f);
         }
         else
         {
-            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.52f) / 0.48f);
+            // Elastisches Zurückschnellen
+            reach = 1f - Mathf.SmoothStep(0f, 1f, (progress - 0.58f) / 0.42f);
         }
 
-        // Zielpunkt: bei Wandtreffer exakt um den Faust-Radius VOR der Wand stoppen
-        Vector2 targetTip = punchHitWall
-            ? punchWallPoint + punchWallNormal * (punchFistScale * fistWallPaddingFactor)
-            : origin + attackDir * maxRange;
+        float wallPad = punchFistScale * fistWallPaddingFactor;
+        Vector2 fistPos;
+        bool activeWallContact = punchHitWall;
+        Vector2 activeWallPoint = punchWallPoint;
+        Vector2 activeWallNormal = punchWallNormal;
 
-        Vector2 fistPos = Vector2.Lerp(origin, targetTip, reach);
+        if (punchWillPull && punchHitWall)
+        {
+            Vector2 targetTip = punchWallPoint + punchWallNormal * wallPad;
+            fistPos = Vector2.Lerp(origin, targetTip, reach);
+        }
+        else
+        {
+            float desiredDist = maxRange * reach;
+            fistPos = origin + attackDir * desiredDist;
 
-        // Splat-Faktor: je näher an der Wand, desto flacher drückt sich die Faust breit
-        float wallSplat = punchHitWall ? Mathf.InverseLerp(0.70f, 1.0f, reach) : 0f;
-        Vector2 spreadAxis = punchHitWall ? new Vector2(-punchWallNormal.y, punchWallNormal.x) : perpDir;
+            if (desiredDist > 0.05f && punchWallMask.value != 0)
+            {
+                RaycastHit2D liveHit = Physics2D.CircleCast(origin, 0.14f, attackDir, desiredDist, punchWallMask);
+                if (liveHit.collider != null && !liveHit.collider.isTrigger)
+                {
+                    activeWallContact = true;
+                    activeWallPoint = liveHit.point;
+                    activeWallNormal = liveHit.normal.sqrMagnitude > 0.01f ? liveHit.normal.normalized : -attackDir;
+                    fistPos = activeWallPoint + activeWallNormal * wallPad;
+                }
+            }
+        }
+
+        float wallSplat = activeWallContact ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
+        Vector2 spreadAxis = activeWallContact ? new Vector2(-activeWallNormal.y, activeWallNormal.x) : perpDir;
+
+        int armCount = segmentCount - 3;
 
         for (int i = 0; i < segmentCount; i++)
         {
-            float t = (float)i / (segmentCount - 1);
-
-            if (i < segmentCount - 3)
+            if (i < armCount)
             {
-                Vector2 pos = Vector2.Lerp(origin, fistPos, t);
+                // Arm läuft sauber von 0% bis 95% direkt in die Faust hinein -> keine abgerissene Kugel mehr
+                float armT = (float)i / Mathf.Max(1, armCount - 1);
+                Vector2 pos = Vector2.Lerp(origin, fistPos, armT * 0.95f);
                 nodes[i].position = new Vector3(pos.x, pos.y, 0f);
-                float armWidth = Mathf.Lerp(punchArmScale * 1.25f, punchArmScale * 0.75f, t) * Mathf.Clamp01(reach * 1.5f);
+                float armWidth = Mathf.Lerp(punchArmScale * 1.15f, punchArmScale * 0.88f, armT) * Mathf.Clamp01(reach * 1.5f);
                 nodes[i].localScale = new Vector3(armWidth, armWidth, 1f);
             }
             else
             {
-                int fistIdx = i - (segmentCount - 3);
+                int fistIdx = i - armCount;
                 float sideSpread = Mathf.Lerp(0.09f, 0.18f, wallSplat);
                 float backOffset = Mathf.Lerp(0.05f, 0.0f, wallSplat);
 
@@ -355,11 +390,11 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             }
         }
 
-        if (!dropletsSpawned && ((punchWillPull && timer >= punchExtendTime * 0.9f) || (!punchWillPull && progress >= 0.22f)))
+        if (!dropletsSpawned && ((punchWillPull && timer >= punchExtendTime * 0.9f) || (!punchWillPull && (activeWallContact || progress >= 0.16f))))
         {
             dropletsSpawned = true;
-            Vector2 splashPos = punchHitWall ? punchWallPoint : fistPos;
-            Vector2 splashDir = punchHitWall ? punchWallNormal : attackDir;
+            Vector2 splashPos = activeWallContact ? activeWallPoint : fistPos;
+            Vector2 splashDir = activeWallContact ? activeWallNormal : attackDir;
             SpawnDroplets(splashPos, splashDir, 4.0f, 7.5f);
         }
     }
@@ -416,5 +451,12 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             float scale = dropletStartScale[i] * lifeRatio;
             droplets[i].localScale = new Vector3(scale, scale, 1f);
         }
+    }
+    public void SetPunchWallAnchor(Vector2 wallPoint, Vector2 wallNormal)
+    {
+        punchHitWall = true;
+        punchWillPull = true;
+        punchWallPoint = wallPoint;
+        punchWallNormal = wallNormal.sqrMagnitude > 0.01f ? wallNormal.normalized : -attackDir;
     }
 }

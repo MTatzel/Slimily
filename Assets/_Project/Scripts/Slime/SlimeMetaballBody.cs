@@ -41,6 +41,7 @@ public class SlimeMetaballBody : MonoBehaviour
     private Vector2[] baseOffsets;
     private float[] baseRadii;
     private float[] wobbleWeights;
+    private Vector2 _midWindupWorldOffset;
 
     private Vector3[] nodeWorldPos;
     private Vector3[] nodeWorldVel;
@@ -163,6 +164,37 @@ public class SlimeMetaballBody : MonoBehaviour
         _stretchVelocity += impulse * 13f;
     }
 
+    public void TriggerDirectionalImpulse(Vector2 worldDir, float impulseStrength, float stretchImpulse = 0f)
+    {
+        if (nodes == null || worldDir.sqrMagnitude < 0.001f) return;
+
+        Vector3 dir3 = worldDir.normalized;
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            float w = wobbleWeights[i];
+            if (w > 0.05f)
+                nodeWorldVel[i] += dir3 * (impulseStrength * w);
+        }
+
+        if (Mathf.Abs(stretchImpulse) > 0.001f)
+        {
+            _currentStretch = Mathf.Clamp(_currentStretch + stretchImpulse * 0.5f, -0.58f, 0.58f);
+            _stretchVelocity += stretchImpulse * 10f;
+        }
+    }
+
+    public void SetMidWindup(Vector2 pullWorldDir, float amount)
+    {
+        _midWindupWorldOffset = pullWorldDir.sqrMagnitude > 0.001f
+            ? pullWorldDir.normalized * amount
+            : Vector2.zero;
+    }
+
+    public void ClearMidWindup()
+    {
+        _midWindupWorldOffset = Vector2.zero;
+    }
+
     public void TriggerSurfaceSplat(bool isWallOrCeiling)
     {
         if (!isWallOrCeiling) return;
@@ -185,6 +217,7 @@ public class SlimeMetaballBody : MonoBehaviour
         _wasOnOuterCorner = false;
         _cornerWrapBlend = 0f;
         _innerActiveBlend = 0f;
+        _midWindupWorldOffset = Vector2.zero;
         initializedWorldPos = false;
     }
 
@@ -340,6 +373,24 @@ public class SlimeMetaballBody : MonoBehaviour
             }
 
             Vector3 targetWorld = transform.TransformPoint(new Vector3(localTarget.x, localTarget.y, 0f));
+
+            // Mitte beim Ausholen gezielt nach hinten spannen (oben & unten bleiben ruhig)
+            if (_midWindupWorldOffset.sqrMagnitude > 0.0001f)
+            {
+                Vector2 pullDir = _midWindupWorldOffset.normalized;
+                float strength = Mathf.Clamp(_midWindupWorldOffset.magnitude, 0f, 0.45f);
+
+                Vector2 rel = (Vector2)targetWorld - bodyCenterWorld;
+                float along = Vector2.Dot(rel, pullDir);
+                Vector2 perp = rel - pullDir * along;
+
+                // Entlang der Schlagachse stauchen + leicht zurückziehen, quer dazu breiter machen
+                Vector2 squashed = bodyCenterWorld
+                    + pullDir * (along * (1f - strength * 0.75f) + strength * 0.35f)
+                    + perp * (1f + strength * 0.55f);
+
+                targetWorld = new Vector3(squashed.x, squashed.y, targetWorld.z);
+            }
 
             // Welt-Feder für echtes Glibber-Wabbeln
             float cornerDamp = 1f - Mathf.Max(_cornerWrapBlend, _innerActiveBlend) * 0.75f;
