@@ -9,7 +9,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [SerializeField] private int hookSegments = 16;
     [SerializeField] private int maxSpitVisuals = 6;
 
-[Header("Abgelöste Schleim-Peitsche (Hauptangriff)")]
+    [Header("Abgelöste Schleim-Peitsche (Hauptangriff)")]
     [SerializeField] private int slashSegments = 14;
     [SerializeField] private float slashArcSpan = 105f;
     [SerializeField] private float slashBackWrapRadius = 0.22f;
@@ -31,6 +31,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [Header("Spritzer (Droplets)")]
     [SerializeField] private int dropletCount = 6;
     [SerializeField] private float dropletLifetime = 0.26f;
+
+    private SlimeMetaballBody bodyVisual;
 
     // Abgelöste Schleim-Peitsche Pool
     private Transform[] slashNodes;
@@ -80,6 +82,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
     private void Awake()
     {
+        bodyVisual = GetComponentInChildren<SlimeMetaballBody>();
         BuildPools();
     }
 
@@ -155,7 +158,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         slashPerp = new Vector2(-slashDir.y, slashDir.x) * slashFlipSign;
 
         SetSlashNodesEnabled(true);
-        UpdateSlash((Vector2)transform.position + localOffset, 0f);
+        Vector2 slashOrigin = bodyVisual != null ? (Vector2)bodyVisual.transform.position : (Vector2)transform.position + localOffset;
+        UpdateSlash(slashOrigin, 0f);
     }
 
     public void HideSlash()
@@ -164,7 +168,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         SetSlashNodesEnabled(false);
     }
 
-private void UpdateSlash(Vector2 origin, float progress)
+    private void UpdateSlash(Vector2 origin, float progress)
     {
         float swingT = Mathf.Clamp01(progress / 0.72f);
         float easedSwing = Mathf.SmoothStep(0f, 1f, swingT);
@@ -205,9 +209,12 @@ private void UpdateSlash(Vector2 origin, float progress)
 
             Vector2 orbitPos = origin + slashDir * along + slashPerp * (perpOffset + dropletScatter);
 
-            // Am Ende weich in den Slime hineinziehen
+            // Am Start (0..18%) direkt aus dem Slime herausschießen, am Ende wieder hineinverschmelzen
+            float emergeT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.18f));
             float nodeMerge = Mathf.Clamp01((mergeT * 1.35f) - (1f - segT) * 0.30f);
-            Vector2 finalPos = Vector2.Lerp(orbitPos, origin, nodeMerge * nodeMerge);
+
+            Vector2 activePos = Vector2.Lerp(origin, orbitPos, emergeT);
+            Vector2 finalPos = Vector2.Lerp(activePos, origin, nodeMerge * nodeMerge);
 
             slashNodes[i].position = new Vector3(finalPos.x, finalPos.y, 0f);
 
@@ -452,6 +459,7 @@ private void UpdateSlash(Vector2 origin, float progress)
         UpdateDroplets(deltaTime);
 
         Vector2 origin = (Vector2)transform.position + localOffset;
+        Vector2 slashOrigin = bodyVisual != null ? (Vector2)bodyVisual.transform.position : origin;
 
         if (slashActive)
         {
@@ -460,7 +468,7 @@ private void UpdateSlash(Vector2 origin, float progress)
             if (slashP >= 1f)
                 HideSlash();
             else
-                UpdateSlash(origin, slashP);
+                UpdateSlash(slashOrigin, slashP);
         }
 
         if (currentHookMode != HookMode.Extending) return;
@@ -575,7 +583,7 @@ private void UpdateSlash(Vector2 origin, float progress)
             hookRenderers[i].enabled = state;
     }
 
-private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed, int count = -1)
+    private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed, int count = -1)
     {
         int spawnTotal = count > 0 ? Mathf.Min(count, dropletCount) : dropletCount;
         for (int i = 0; i < spawnTotal; i++)

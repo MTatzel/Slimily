@@ -215,7 +215,9 @@ public class SlimeAttackController : MonoBehaviour
         Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
         controller.AttackVisual?.PlaySlash(localOffset, slashDir, slashRange, slashDuration, slashFlipSign);
 
-        metaballBody?.TriggerDirectionalImpulse(slashDir, 4.2f, 0.16f);
+        // Slime lehnt sich in alle 4 Richtungen wuchtig in den Schlag mit rein
+        float dirStretch = Mathf.Abs(slashDir.y) > 0.5f ? 0.24f : -0.20f;
+        metaballBody?.TriggerDirectionalImpulse(slashDir, 7.8f, dirStretch);
         CheckSlashHits();
     }
 
