@@ -13,6 +13,7 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWhipHook = true;
     public bool canGroundPound = true;
     public bool canRamAttack = true;
+    public bool canSlashAttack = true;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
@@ -24,6 +25,7 @@ public class SlimeAbilities : MonoBehaviour
     public float SpitCooldownTimer { get; private set; }
     public float WhipHookCooldownTimer { get; private set; }
     public float RamAttackCooldownTimer { get; private set; }
+    public float SlashCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
@@ -57,6 +59,9 @@ public class SlimeAbilities : MonoBehaviour
 
         if (RamAttackCooldownTimer > 0f)
             RamAttackCooldownTimer = Mathf.Max(0f, RamAttackCooldownTimer - deltaTime);
+
+        if (SlashCooldownTimer > 0f)
+            SlashCooldownTimer = Mathf.Max(0f, SlashCooldownTimer - deltaTime);
     }
 
     public void UpdateBallMode(bool wantsBallMode)
@@ -184,5 +189,13 @@ public class SlimeAbilities : MonoBehaviour
     public void ConsumeRamAttack()
     {
         RamAttackCooldownTimer = (data != null && data.ramAttackCooldown >= 0f) ? data.ramAttackCooldown : 0.22f;
+    }
+    
+    // --- Schleim-Peitsche / Sichel (Hauptangriff) ---
+    public bool CanUseSlashAttack() => canSlashAttack && SlashCooldownTimer <= 0f;
+
+    public void ConsumeSlashAttack()
+    {
+        SlashCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.22f;
     }
 }

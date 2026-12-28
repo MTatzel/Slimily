@@ -108,17 +108,17 @@ public class SlimeController : MonoBehaviour
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
         {
-            // 1. In der Luft + Unten + Angriff -> Ground Pound (Stachel)
+            // 1. In der Luft + Unten + R1/K (Ram) -> Ground Pound
             bool wantsGroundPound = StateMachine.CurrentState == AirborneState
                                     && !AttackController.IsPulling
                                     && Abilities.canGroundPound
-                                    && Input.HasBufferedAttack
+                                    && Input.HasBufferedRam
                                     && Input.RawAimInput.y < -0.55f
                                     && Mathf.Abs(Input.RawAimInput.y) > Mathf.Abs(Input.RawAimInput.x);
 
             if (wantsGroundPound)
             {
-                Input.ConsumeAttackBuffer();
+                Input.ConsumeRamBuffer();
                 AttackController.Cancel();
                 StateMachine.ChangeState(GroundPoundState);
             }

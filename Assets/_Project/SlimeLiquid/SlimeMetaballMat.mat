@@ -29,6 +29,13 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _BodyOpacity: 0.72
+    - _BubbleAmount: 0.4
+    - _BubbleScale: 120
+    - _BubbleSize: 0.22
+    - _BubbleSpeed: 0.45
+    - _GlossStrength: 0.75
+    - _GrainIntensity: 0.04
     - _OutlinePixels: 2.5
     - _OutlineWidth: 0.12
     - _Softness: 0.02

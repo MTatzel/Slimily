@@ -9,6 +9,15 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [SerializeField] private int hookSegments = 16;
     [SerializeField] private int maxSpitVisuals = 6;
 
+[Header("Abgelöste Schleim-Peitsche (Hauptangriff)")]
+    [SerializeField] private int slashSegments = 14;
+    [SerializeField] private float slashArcSpan = 105f;
+    [SerializeField] private float slashBackWrapRadius = 0.22f;
+    [SerializeField] private float slashEllipseHeight = 0.26f;
+    [SerializeField] private float slashDepthScaleBoost = 1.22f;
+    [SerializeField] private float slashHeadScale = 0.56f;
+    [SerializeField] private float slashTailScale = 0.30f;
+
     [Header("Greif-Peitsche (L2)")]
     [SerializeField] private float hookArmScale = 0.46f;
     [SerializeField] private float hookTipScale = 0.88f;
@@ -22,6 +31,18 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [Header("Spritzer (Droplets)")]
     [SerializeField] private int dropletCount = 6;
     [SerializeField] private float dropletLifetime = 0.26f;
+
+    // Abgelöste Schleim-Peitsche Pool
+    private Transform[] slashNodes;
+    private SpriteRenderer[] slashRenderers;
+    private bool slashActive;
+    private float slashTimer;
+    private float slashDuration;
+    private float slashRange;
+    private float slashFlipSign = 1f;
+    private Vector2 slashDir;
+    private Vector2 slashPerp;
+    private bool slashDropletsSpawned;
 
     // Greif-Peitsche Pool
     private Transform[] hookNodes;
@@ -70,6 +91,11 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         Sprite softSprite = SlimeMetaballBody.GetOrCreateSoftCircleSprite();
         Material addMat = SlimeMetaballBody.GetOrCreateAdditiveMaterial();
 
+        slashNodes = new Transform[slashSegments];
+        slashRenderers = new SpriteRenderer[slashSegments];
+        for (int i = 0; i < slashSegments; i++)
+            slashNodes[i] = CreateNode($"SlashNode_{i}", layer, softSprite, addMat, 6, out slashRenderers[i]);
+
         hookNodes = new Transform[hookSegments];
         hookRenderers = new SpriteRenderer[hookSegments];
         for (int i = 0; i < hookSegments; i++)
@@ -114,6 +140,120 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     }
 
     // =========================================================================
+    // ABGELÖSTE SCHLEIM-PEITSCHE (HAUPTANGRIFF)
+    // =========================================================================
+
+    public void PlaySlash(Vector2 localOffset, Vector2 dir, float range, float durationSec, float flipSign)
+    {
+        slashActive = true;
+        slashDropletsSpawned = false;
+        slashTimer = 0f;
+        slashDuration = Mathf.Max(0.12f, durationSec);
+        slashRange = Mathf.Max(0.8f, range);
+        slashFlipSign = flipSign >= 0f ? 1f : -1f;
+        slashDir = dir.normalized;
+        slashPerp = new Vector2(-slashDir.y, slashDir.x) * slashFlipSign;
+
+        SetSlashNodesEnabled(true);
+        UpdateSlash((Vector2)transform.position + localOffset, 0f);
+    }
+
+    public void HideSlash()
+    {
+        slashActive = false;
+        SetSlashNodesEnabled(false);
+    }
+
+private void UpdateSlash(Vector2 origin, float progress)
+    {
+        float swingT = Mathf.Clamp01(progress / 0.72f);
+        float easedSwing = Mathf.SmoothStep(0f, 1f, swingT);
+        float mergeT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((progress - 0.55f) / 0.45f));
+
+        float startAngle = -10f * Mathf.Deg2Rad;
+        float endAngle = 165f * Mathf.Deg2Rad;
+        float spanRad = slashArcSpan * Mathf.Deg2Rad;
+        float headAngle = Mathf.Lerp(startAngle, endAngle, easedSwing);
+
+        Vector2 headPos = origin;
+
+        for (int i = 0; i < slashSegments; i++)
+        {
+            float segT = (float)i / Mathf.Max(1, slashSegments - 1);
+
+            // Erste 68% geschlossen und geschmeidig, erst ganz hinten leicht aufgerissen
+            float stretchedT = segT < 0.68f
+                ? segT * 0.88f
+                : 0.5984f + Mathf.Pow((segT - 0.68f) / 0.32f, 1.25f) * 0.50f;
+
+            float angle = headAngle - stretchedT * spanRad * Mathf.Lerp(0.4f, 1.0f, easedSwing);
+
+            float cos = Mathf.Cos(angle);
+            float sin = Mathf.Sin(angle);
+
+            float horizRadius = cos >= 0f ? slashRange : slashBackWrapRadius;
+            float along = cos * horizRadius;
+            float perpOffset = sin * slashEllipseHeight;
+
+            // Nur noch dezenter Versatz ganz am Ende
+            float dropletScatter = 0f;
+            if (segT > 0.68f)
+            {
+                float tailFactor = (segT - 0.68f) / 0.32f;
+                dropletScatter = Mathf.Sin(i * 2.9f) * 0.06f * tailFactor;
+            }
+
+            Vector2 orbitPos = origin + slashDir * along + slashPerp * (perpOffset + dropletScatter);
+
+            // Am Ende weich in den Slime hineinziehen
+            float nodeMerge = Mathf.Clamp01((mergeT * 1.35f) - (1f - segT) * 0.30f);
+            Vector2 finalPos = Vector2.Lerp(orbitPos, origin, nodeMerge * nodeMerge);
+
+            slashNodes[i].position = new Vector3(finalPos.x, finalPos.y, 0f);
+
+            float depthScale = Mathf.Lerp(0.84f, slashDepthScaleBoost, Mathf.Clamp01((sin + 1f) * 0.5f));
+
+            // Gleichmäßiges Auslaufen, erst am letzten Drittel leichte Tropfen-Abstufung
+            float thickness;
+            if (segT < 0.20f)
+            {
+                thickness = Mathf.Lerp(slashHeadScale * 0.82f, slashHeadScale, segT / 0.20f);
+            }
+            else if (segT < 0.68f)
+            {
+                thickness = Mathf.Lerp(slashHeadScale, slashHeadScale * 0.62f, (segT - 0.20f) / 0.48f);
+            }
+            else
+            {
+                float tailT = (segT - 0.68f) / 0.32f;
+                float pulse = (i % 2 == 0) ? 1.08f : 0.86f;
+                thickness = Mathf.Lerp(slashHeadScale * 0.56f, slashTailScale, tailT) * pulse;
+            }
+
+            float appear = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.12f));
+            float mergeScale = Mathf.Lerp(1f, 0.45f, nodeMerge);
+            float finalScale = thickness * depthScale * appear * mergeScale;
+
+            slashNodes[i].localScale = new Vector3(finalScale, finalScale, 1f);
+
+            if (i == 0) headPos = finalPos;
+        }
+
+        if (!slashDropletsSpawned && progress >= 0.25f)
+        {
+            slashDropletsSpawned = true;
+            SpawnDroplets(headPos, (slashDir + slashPerp * 0.35f).normalized, 3.5f, 6.2f, 2);
+        }
+    }
+
+    private void SetSlashNodesEnabled(bool state)
+    {
+        if (slashRenderers == null) return;
+        for (int i = 0; i < slashRenderers.Length; i++)
+            slashRenderers[i].enabled = state;
+    }
+
+    // =========================================================================
     // SPUCK-TROPFEN (3-PUNKTE MINI-SLIME)
     // =========================================================================
 
@@ -140,9 +280,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
         float baseScale = Mathf.Max(0.42f, radius * 3.2f);
 
-if (isResting)
+        if (isResting)
         {
-            // Gelandet: eng überlappende Basis-Punkte -> komplett gerade Auflagefläche ohne U-Knick
             Vector2 norm = surfaceNormal.sqrMagnitude > 0.01f ? surfaceNormal.normalized : Vector2.up;
             Vector2 tangent = new Vector2(-norm.y, norm.x);
 
@@ -170,7 +309,6 @@ if (isResting)
         }
         else
         {
-            // Im Flug / Rückfluss: 3 überlappende Punkte als flüssiger Kometen-Tropfen
             float scale = isReturning ? baseScale * 0.88f : baseScale;
             Vector2 backDir = velocity.sqrMagnitude > 0.25f ? -velocity.normalized : Vector2.left;
 
@@ -188,7 +326,7 @@ if (isResting)
     }
 
     // =========================================================================
-    // GROUND-POUND-METEOR (GESCHLOSSENER KOMETER-SCHWEIF NACH OBEN)
+    // GROUND-POUND-METEOR
     // =========================================================================
 
     public void SetGroundPoundVisual(bool active, Vector2 origin, bool isDiving)
@@ -204,7 +342,6 @@ if (isResting)
 
             if (!isDiving)
             {
-                // Windup: kompakt & dicht aufgeladen
                 Vector2 pos = origin + Vector2.up * (t * 0.22f);
                 meteorNodes[i].position = new Vector3(pos.x, pos.y, 0f);
                 float scale = Mathf.Lerp(meteorBaseScale * 0.95f, meteorBaseScale * 0.65f, t);
@@ -212,7 +349,6 @@ if (isResting)
             }
             else
             {
-                // Sturzflug: wuchtige, geschlossene Masse unten + dichter Schweif nach oben
                 Vector2 pos = origin + Vector2.down * 0.10f + Vector2.up * (t * meteorTailLength);
                 meteorNodes[i].position = new Vector3(pos.x, pos.y, 0f);
                 float scale = Mathf.Lerp(meteorBaseScale, meteorBaseScale * 0.48f, t);
@@ -315,6 +451,18 @@ if (isResting)
     {
         UpdateDroplets(deltaTime);
 
+        Vector2 origin = (Vector2)transform.position + localOffset;
+
+        if (slashActive)
+        {
+            slashTimer += deltaTime;
+            float slashP = Mathf.Clamp01(slashTimer / slashDuration);
+            if (slashP >= 1f)
+                HideSlash();
+            else
+                UpdateSlash(origin, slashP);
+        }
+
         if (currentHookMode != HookMode.Extending) return;
 
         timer += deltaTime;
@@ -326,7 +474,7 @@ if (isResting)
             return;
         }
 
-        UpdateHookExtending((Vector2)transform.position + localOffset, progress);
+        UpdateHookExtending(origin, progress);
     }
 
     private void UpdateHookExtending(Vector2 origin, float progress)
@@ -427,9 +575,10 @@ if (isResting)
             hookRenderers[i].enabled = state;
     }
 
-    private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed)
+private void SpawnDroplets(Vector2 pos, Vector2 baseDir, float minSpeed, float maxSpeed, int count = -1)
     {
-        for (int i = 0; i < dropletCount; i++)
+        int spawnTotal = count > 0 ? Mathf.Min(count, dropletCount) : dropletCount;
+        for (int i = 0; i < spawnTotal; i++)
         {
             droplets[i].position = new Vector3(pos.x, pos.y, 0f);
             dropletRenderers[i].enabled = true;
@@ -442,7 +591,7 @@ if (isResting)
             ).normalized;
 
             dropletVel[i] = dir * Random.Range(minSpeed, maxSpeed);
-            dropletStartScale[i] = Random.Range(0.24f, 0.36f);
+            dropletStartScale[i] = Random.Range(0.24f, 0.34f);
             droplets[i].localScale = Vector3.one * dropletStartScale[i];
         }
     }

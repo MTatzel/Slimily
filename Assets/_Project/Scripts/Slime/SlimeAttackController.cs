@@ -3,6 +3,8 @@ using UnityEngine;
 
 public class SlimeAttackController : MonoBehaviour
 {
+    private const float SlashHalfArcCos = 0.22f; // ~155° Bogen
+
     private enum SpitState { Inactive, Flying, Resting, Returning }
 
     private struct SpitDroplet
@@ -17,7 +19,13 @@ public class SlimeAttackController : MonoBehaviour
         public bool hitEnemy;
     }
 
-    [Header("Spucken – Hauptangriff (3 Richtungen, relativ zur Haftfläche)")]
+    [Header("Abgelöste Schleim-Peitsche (Hauptangriff – Viereck / J)")]
+    [SerializeField] private float slashRange = 1.65f;
+    [SerializeField] private float slashDuration = 0.34f;
+    [SerializeField] private int slashDamage = 1;
+    [SerializeField] private float slashSideRecoil = 3.2f;
+
+    [Header("Spucken (Kreis / B / E)")]
     [SerializeField] private int maxSpitAmmo = 4;
     [SerializeField] private float massLossPerShot = 0.10f;
     [SerializeField] private float spitTangentSpeed = 9.5f;
@@ -55,6 +63,13 @@ public class SlimeAttackController : MonoBehaviour
     private SlimeData data;
     private SlimeMetaballBody metaballBody;
 
+    // Abgelöste Schleim-Peitsche (Slash)
+    private bool isSlashActive;
+    private float slashTimer;
+    private Vector2 slashDir;
+    private float slashFlipSign = 1f;
+    private readonly HashSet<Collider2D> slashHitEnemies = new HashSet<Collider2D>();
+
     // Spuck-Pool
     private SpitDroplet[] droplets;
     private int activeDropletCount;
@@ -75,9 +90,7 @@ public class SlimeAttackController : MonoBehaviour
     private Vector2 hookAnchorNormal;
     private float pullTimer;
 
-    private readonly HashSet<Collider2D> hitEnemies = new HashSet<Collider2D>();
-
-    public bool IsActive => isHookActive || isHookWindingUp;
+    public bool IsActive => isHookActive || isHookWindingUp || isSlashActive;
     public bool IsPulling => isPulling;
     public bool ControlsPhysics => isPulling || (isHookActive && willPullToTarget);
     public float MassScaleMultiplier => Mathf.Clamp(1f - activeDropletCount * massLossPerShot, 0.58f, 1f);
@@ -106,13 +119,25 @@ public class SlimeAttackController : MonoBehaviour
             return;
         }
 
-        // 2. Spucken (Viereck / X / J / Linksklick)
-        if (!isPulling && !isHookWindingUp &&
-            controller.Input.HasBufferedAttack && controller.Abilities.CanUseSpitAttack())
+        // 2. Hauptangriff: Abgelöste Schleim-Peitsche (Viereck / X / J / Linksklick)
+        if (!isSlashActive && !isPulling && !isHookWindingUp &&
+            controller.Input.HasBufferedAttack && controller.Abilities.CanUseSlashAttack())
         {
-            if (TryResolveSpitDirection(out Vector2 spitDir, out Vector2 surfaceNormal, out bool isNormalShot) && HasFreeSpitSlot())
+            if (TryResolve4WayDirection(out Vector2 dir))
             {
                 controller.Input.ConsumeAttackBuffer();
+                StartSlash(dir);
+                return;
+            }
+        }
+
+        // 3. Spucken (Kreis / B / E / Mittlere Maustaste)
+        if (!isPulling && !isHookWindingUp &&
+            controller.Input.HasBufferedSpit && controller.Abilities.CanUseSpitAttack())
+        {
+            if (TryResolveSurface3WayDirection(out Vector2 spitDir, out Vector2 surfaceNormal, out bool isNormalShot) && HasFreeSpitSlot())
+            {
+                controller.Input.ConsumeSpitBuffer();
                 LaunchSpit(spitDir, surfaceNormal, isNormalShot);
             }
         }
@@ -120,14 +145,16 @@ public class SlimeAttackController : MonoBehaviour
 
     public void Cancel()
     {
+        isSlashActive = false;
+        slashHitEnemies.Clear();
         isHookActive = false;
         isHookWindingUp = false;
         willPullToTarget = false;
         isPulling = false;
         pullingToEnemy = false;
         hookedEnemyCollider = null;
-        hitEnemies.Clear();
         metaballBody?.ClearMidWindup();
+        controller?.AttackVisual?.HideSlash();
         controller?.AttackVisual?.HideHook();
     }
 
@@ -147,6 +174,7 @@ public class SlimeAttackController : MonoBehaviour
         Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
         controller.AttackVisual?.Tick(deltaTime, localOffset);
 
+        TickSlash(deltaTime);
         TickSpitDroplets(deltaTime);
         TickWhipHook(deltaTime);
     }
@@ -171,7 +199,94 @@ public class SlimeAttackController : MonoBehaviour
     }
 
     // =========================================================================
-    // SPUCKEN (HAUPTANGRIFF – RELATIV ZUR HAFTFLÄCHE)
+    // ABGELÖSTE SCHLEIM-PEITSCHE (HAUPTANGRIFF)
+    // =========================================================================
+
+    private void StartSlash(Vector2 dir)
+    {
+        isSlashActive = true;
+        slashTimer = 0f;
+        slashDir = dir.normalized;
+        slashFlipSign = -slashFlipSign;
+        slashHitEnemies.Clear();
+
+        controller.Abilities.ConsumeSlashAttack();
+
+        Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
+        controller.AttackVisual?.PlaySlash(localOffset, slashDir, slashRange, slashDuration, slashFlipSign);
+
+        metaballBody?.TriggerDirectionalImpulse(slashDir, 4.2f, 0.16f);
+        CheckSlashHits();
+    }
+
+    private void TickSlash(float deltaTime)
+    {
+        if (!isSlashActive) return;
+
+        slashTimer += deltaTime;
+
+        if (slashTimer <= slashDuration * 0.60f)
+            CheckSlashHits();
+
+        if (slashTimer >= slashDuration)
+        {
+            isSlashActive = false;
+            // Kleines Auffang-Wabbeln beim Verschmelzen am Ende der Animation
+            metaballBody?.TriggerDirectionalImpulse(-slashDir, 3.8f, -0.18f);
+        }
+    }
+
+    private void CheckSlashHits()
+    {
+        LayerMask enemyMask = data != null ? data.enemyLayer : 0;
+        if (enemyMask.value == 0) return;
+
+        Vector2 origin = GetOrigin();
+        LayerMask solidMask = data != null ? (data.groundLayer | data.nonStickyLayer) : Physics2D.AllLayers;
+
+        Collider2D[] hits = Physics2D.OverlapCircleAll(origin + slashDir * 0.25f, slashRange + 0.15f, enemyMask);
+        bool hitNew = false;
+
+        foreach (var col in hits)
+        {
+            if (col == null || col.gameObject == controller.gameObject || slashHitEnemies.Contains(col))
+                continue;
+
+            Vector2 closest = col.ClosestPoint(origin);
+            Vector2 toTarget = closest - origin;
+            float dist = toTarget.magnitude;
+
+            if (dist > 0.08f && Vector2.Dot(toTarget / dist, slashDir) < SlashHalfArcCos)
+                continue;
+
+            RaycastHit2D wallBlock = Physics2D.Linecast(origin, closest, solidMask);
+            if (wallBlock.collider != null && wallBlock.collider != col)
+                continue;
+
+            slashHitEnemies.Add(col);
+            hitNew = true;
+            col.GetComponentInParent<IDamageable>()?.TakeDamage(slashDamage, slashDir);
+            controller.AttackVisual?.SpawnSplash(closest, -slashDir);
+        }
+
+        if (hitNew)
+        {
+            if (!controller.Motor.IsGrounded && slashDir.y < -0.5f)
+            {
+                float pogoVel = (data != null && data.whipPogoUpVelocity > 1f) ? data.whipPogoUpVelocity : 13.5f;
+                controller.Motor.Velocity = new Vector2(controller.Motor.Velocity.x, pogoVel);
+                controller.Abilities.ResetAllCharges();
+                controller.Visuals.ApplySquashAndStretch(0.8f, 1.24f);
+            }
+            else if (Mathf.Abs(slashDir.x) > 0.5f && (!controller.Motor.IsGrounded || controller.Motor.EffectiveSurfaceNormal.y > 0.5f))
+            {
+                controller.Motor.Velocity = new Vector2(-slashDir.x * slashSideRecoil, controller.Motor.Velocity.y);
+            }
+        }
+    }
+
+    // =========================================================================
+    // SPUCKEN (SEKUNDÄR – KREIS / B / E)
     // =========================================================================
 
     private bool HasFreeSpitSlot()
@@ -182,7 +297,7 @@ public class SlimeAttackController : MonoBehaviour
         return false;
     }
 
-private void LaunchSpit(Vector2 dir, Vector2 surfaceNormal, bool isNormalShot)
+    private void LaunchSpit(Vector2 dir, Vector2 surfaceNormal, bool isNormalShot)
     {
         int slot = -1;
         for (int i = 0; i < droplets.Length; i++)
@@ -194,25 +309,15 @@ private void LaunchSpit(Vector2 dir, Vector2 surfaceNormal, bool isNormalShot)
         controller.Abilities.ConsumeSpitAttack();
 
         Vector2 origin = GetOrigin();
-        // Leicht von der Haftfläche abheben, damit der Schuss an Wand/Decke nicht sofort schleift
         Vector2 spawnPos = origin + dir * 0.26f + surfaceNormal * 0.22f;
 
         Vector2 vel;
         if (isNormalShot)
-        {
-            // Lokales "Nach oben" (gerade weg von Boden/Wand/Decke)
             vel = surfaceNormal * spitNormalSpeed;
-        }
         else if (surfaceNormal.y > 0.5f)
-        {
-            // Am Boden (oder in der Luft): leichter Bogen nach oben
             vel = dir * spitTangentSpeed + Vector2.up * spitSurfaceLiftBoost;
-        }
         else
-        {
-            // An Wand oder Decke: rein gerade entlang der Fläche (kein 45°-Abdriften)
             vel = dir * spitTangentSpeed;
-        }
 
         droplets[slot] = new SpitDroplet
         {
@@ -362,12 +467,11 @@ private void LaunchSpit(Vector2 dir, Vector2 surfaceNormal, bool isNormalShot)
         activeDropletCount = count;
     }
 
-private bool TryResolveSpitDirection(out Vector2 resolvedDir, out Vector2 surfaceNormal, out bool isNormalShot)
+    private bool TryResolveSurface3WayDirection(out Vector2 resolvedDir, out Vector2 surfaceNormal, out bool isNormalShot)
     {
         resolvedDir = Vector2.right;
         isNormalShot = false;
 
-        // Bezugs-Fläche strikt kardinal bestimmen (auch auf Außen-Ecken niemals diagonal!)
         if (!controller.Motor.IsGrounded)
         {
             surfaceNormal = Vector2.up;
@@ -428,7 +532,6 @@ private bool TryResolveSpitDirection(out Vector2 resolvedDir, out Vector2 surfac
         isPulling = false;
         pullingToEnemy = false;
         hookedEnemyCollider = null;
-        hitEnemies.Clear();
 
         controller.Abilities.ConsumeWhipHook();
 

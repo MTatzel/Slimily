@@ -14,8 +14,11 @@ public class SlimeInput : MonoBehaviour
     public bool BallModeHeld { get; private set; }
     public bool DashPressedThisFrame { get; private set; }
 
-    // Spucken / Ground Pound (Viereck/X, J, Linksklick), Flummi-Ramm (R1/RB, K), Greif-Peitsche (L2/LT, Q)
+    // Hauptangriff/Peitsche & Ground Pound (Viereck/X, J, Linksklick)
+    // Spucken (Kreis/B, E, Mittlere Maustaste)
+    // Flummi-Ramm (R1/RB, K), Greif-Peitsche (L2/LT, Q)
     public bool AttackPressedThisFrame { get; private set; }
+    public bool SpitPressedThisFrame { get; private set; }
     public bool RamPressedThisFrame { get; private set; }
     public bool WhipHookPressedThisFrame { get; private set; }
 
@@ -23,18 +26,21 @@ public class SlimeInput : MonoBehaviour
     private float jumpBufferDuration = 0.12f;
     private float dashBufferDuration = 0.12f;
     private float attackBufferDuration = 0.12f;
+    private float spitBufferDuration = 0.12f;
     private float ramBufferDuration = 0.12f;
     private float whipHookBufferDuration = 0.12f;
 
     private float jumpBufferTimer;
     private float dashBufferTimer;
     private float attackBufferTimer;
+    private float spitBufferTimer;
     private float ramBufferTimer;
     private float whipHookBufferTimer;
 
     public bool HasBufferedJump => jumpBufferTimer > 0f;
     public bool HasBufferedDash => dashBufferTimer > 0f;
     public bool HasBufferedAttack => attackBufferTimer > 0f;
+    public bool HasBufferedSpit => spitBufferTimer > 0f;
     public bool HasBufferedRam => ramBufferTimer > 0f;
     public bool HasBufferedWhipHook => whipHookBufferTimer > 0f;
 
@@ -47,6 +53,7 @@ public class SlimeInput : MonoBehaviour
     public void ConsumeJumpBuffer() => jumpBufferTimer = 0f;
     public void ConsumeDashBuffer() => dashBufferTimer = 0f;
     public void ConsumeAttackBuffer() => attackBufferTimer = 0f;
+    public void ConsumeSpitBuffer() => spitBufferTimer = 0f;
     public void ConsumeRamBuffer() => ramBufferTimer = 0f;
     public void ConsumeWhipHookBuffer() => whipHookBufferTimer = 0f;
 
@@ -60,11 +67,13 @@ public class SlimeInput : MonoBehaviour
         BallModeHeld = false;
         DashPressedThisFrame = false;
         AttackPressedThisFrame = false;
+        SpitPressedThisFrame = false;
         RamPressedThisFrame = false;
         WhipHookPressedThisFrame = false;
         jumpBufferTimer = 0f;
         dashBufferTimer = 0f;
         attackBufferTimer = 0f;
+        spitBufferTimer = 0f;
         ramBufferTimer = 0f;
         whipHookBufferTimer = 0f;
     }
@@ -84,6 +93,7 @@ public class SlimeInput : MonoBehaviour
         bool dashBallPressed = false;
         bool dashBallHeld = false;
         bool attackPressed = false;
+        bool spitPressed = false;
         bool ramPressed = false;
         bool whipHookPressed = false;
 
@@ -106,6 +116,7 @@ public class SlimeInput : MonoBehaviour
             if (keyboard.leftShiftKey.isPressed) dashBallHeld = true;
 
             if (keyboard.jKey.wasPressedThisFrame) attackPressed = true;
+            if (keyboard.eKey.wasPressedThisFrame) spitPressed = true;
             if (keyboard.kKey.wasPressedThisFrame) ramPressed = true;
             if (keyboard.qKey.wasPressedThisFrame) whipHookPressed = true;
         }
@@ -114,6 +125,7 @@ public class SlimeInput : MonoBehaviour
         if (mouse != null)
         {
             if (mouse.leftButton.wasPressedThisFrame) attackPressed = true;
+            if (mouse.middleButton.wasPressedThisFrame) spitPressed = true;
 
             if (mouse.rightButton.wasPressedThisFrame) dashBallPressed = true;
             if (mouse.rightButton.isPressed) dashBallHeld = true;
@@ -156,8 +168,11 @@ public class SlimeInput : MonoBehaviour
             if (gamepad.buttonSouth.wasPressedThisFrame) jumpPressed = true;
             if (gamepad.buttonSouth.isPressed) jumpIsHeld = true;
 
-            // Spucken / Ground Pound: Viereck / X
+            // Hauptangriff (Schleim-Peitsche / Ground Pound): Viereck / X
             if (gamepad.buttonWest.wasPressedThisFrame) attackPressed = true;
+
+            // Spucken: Kreis / B
+            if (gamepad.buttonEast.wasPressedThisFrame) spitPressed = true;
 
             // Flummi-Ramm-Angriff: R1 / RB
             if (gamepad.rightShoulder.wasPressedThisFrame) ramPressed = true;
@@ -182,6 +197,9 @@ public class SlimeInput : MonoBehaviour
         if (attackPressed) attackBufferTimer = attackBufferDuration;
         else if (attackBufferTimer > 0f) attackBufferTimer -= Time.unscaledDeltaTime;
 
+        if (spitPressed) spitBufferTimer = spitBufferDuration;
+        else if (spitBufferTimer > 0f) spitBufferTimer -= Time.unscaledDeltaTime;
+
         if (ramPressed) ramBufferTimer = ramBufferDuration;
         else if (ramBufferTimer > 0f) ramBufferTimer -= Time.unscaledDeltaTime;
 
@@ -196,6 +214,7 @@ public class SlimeInput : MonoBehaviour
         BallModeHeld = dashBallHeld;
         DashPressedThisFrame = dashBallPressed;
         AttackPressedThisFrame = attackPressed;
+        SpitPressedThisFrame = spitPressed;
         RamPressedThisFrame = ramPressed;
         WhipHookPressedThisFrame = whipHookPressed;
     }
