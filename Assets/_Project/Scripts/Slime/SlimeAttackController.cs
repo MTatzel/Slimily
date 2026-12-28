@@ -6,6 +6,7 @@ public class SlimeAttackController : MonoBehaviour
     private const float SlashHalfArcCos = 0.22f; // ~155° Bogen
 
     private enum SpitState { Inactive, Flying, Resting, Returning }
+    private enum HookTargetType { None, StickyWall, Enemy, AirPull, NonStickyWall }
 
     private struct SpitDroplet
     {
@@ -53,6 +54,10 @@ public class SlimeAttackController : MonoBehaviour
     [SerializeField] private float hookPullSpeed = 24f;
     [SerializeField] private float hookMaxPullDuration = 0.38f;
 
+    [Header("Greif-Peitsche – Luft-Zug & Nicht-Klebbar")]
+    [SerializeField] private float airPullEndSpeed = 11.5f;
+    [SerializeField] private float nonStickyBounceSpeed = 4.5f;
+
     [Header("Greif-Peitsche – Gegner-Vault (Silksong-Style)")]
     [SerializeField] private int hookEnemyDamage = 1;
     [SerializeField] private float enemyVaultUpVelocity = 13.5f;
@@ -74,7 +79,7 @@ public class SlimeAttackController : MonoBehaviour
     private SpitDroplet[] droplets;
     private int activeDropletCount;
 
-    // Greif-Peitsche (L2)
+    // Greif-Peitsche (L2 / Q)
     private bool isHookActive;
     private bool isHookWindingUp;
     private float hookWindupTimer;
@@ -82,9 +87,9 @@ public class SlimeAttackController : MonoBehaviour
     private float currentHookRange;
     private Vector2 hookDir;
 
+    private HookTargetType hookTargetType = HookTargetType.None;
     private bool willPullToTarget;
     private bool isPulling;
-    private bool pullingToEnemy;
     private Collider2D hookedEnemyCollider;
     private Vector2 hookAnchorPoint;
     private Vector2 hookAnchorNormal;
@@ -151,7 +156,7 @@ public class SlimeAttackController : MonoBehaviour
         isHookWindingUp = false;
         willPullToTarget = false;
         isPulling = false;
-        pullingToEnemy = false;
+        hookTargetType = HookTargetType.None;
         hookedEnemyCollider = null;
         metaballBody?.ClearMidWindup();
         controller?.AttackVisual?.HideSlash();
@@ -189,7 +194,7 @@ public class SlimeAttackController : MonoBehaviour
 
         if (!isPulling) return;
 
-        if (pullingToEnemy && hookedEnemyCollider != null)
+        if (hookTargetType == HookTargetType.Enemy && hookedEnemyCollider != null)
             hookAnchorPoint = hookedEnemyCollider.bounds.center;
 
         Vector2 toAnchor = hookAnchorPoint - GetOrigin();
@@ -215,7 +220,6 @@ public class SlimeAttackController : MonoBehaviour
         Vector2 localOffset = controller.Motor.BoxCollider != null ? controller.Motor.BoxCollider.offset : Vector2.zero;
         controller.AttackVisual?.PlaySlash(localOffset, slashDir, slashRange, slashDuration, slashFlipSign);
 
-        // Slime lehnt sich in alle 4 Richtungen wuchtig in den Schlag mit rein
         float dirStretch = Mathf.Abs(slashDir.y) > 0.5f ? 0.24f : -0.20f;
         metaballBody?.TriggerDirectionalImpulse(slashDir, 7.8f, dirStretch);
         CheckSlashHits();
@@ -233,7 +237,6 @@ public class SlimeAttackController : MonoBehaviour
         if (slashTimer >= slashDuration)
         {
             isSlashActive = false;
-            // Kleines Auffang-Wabbeln beim Verschmelzen am Ende der Animation
             metaballBody?.TriggerDirectionalImpulse(-slashDir, 3.8f, -0.18f);
         }
     }
@@ -524,7 +527,7 @@ public class SlimeAttackController : MonoBehaviour
     }
 
     // =========================================================================
-    // GREIF-PEITSCHE (L2 / Q) – WANDZIEHEN & GEGNER-VAULT
+    // GREIF-PEITSCHE (L2 / Q) – WAND, GEGNER-VAULT & ELASTISCHER LUFT-ZUG
     // =========================================================================
 
     private void StartWhipHook(Vector2 dir)
@@ -532,7 +535,7 @@ public class SlimeAttackController : MonoBehaviour
         hookDir = dir;
         willPullToTarget = false;
         isPulling = false;
-        pullingToEnemy = false;
+        hookTargetType = HookTargetType.None;
         hookedEnemyCollider = null;
 
         controller.Abilities.ConsumeWhipHook();
@@ -566,35 +569,60 @@ public class SlimeAttackController : MonoBehaviour
             ? Physics2D.CircleCast(origin, hookRadius, hookDir, maxEnemyDist, enemyMask)
             : default;
 
-        bool hitWall = false;
+        bool isSolidSurface = false;
+        bool canAirPull = controller.Motor.IsGrounded || controller.Abilities.CanUseAirHookPull();
 
         if (enemyHit.collider != null && enemyHit.collider.gameObject != controller.gameObject)
         {
+            // 1. Gegner getroffen -> Heranziehen + Vault
             currentHookRange = Mathf.Max(0.25f, enemyHit.distance);
             hookAnchorPoint = enemyHit.collider.bounds.center;
             hookAnchorNormal = -hookDir;
             hookedEnemyCollider = enemyHit.collider;
-            pullingToEnemy = true;
+            hookTargetType = HookTargetType.Enemy;
             willPullToTarget = true;
             controller.Motor.Velocity *= hookHitVelocityDamping;
         }
         else if (wallHit.collider != null && wallHit.distance > 0.05f)
         {
-            hitWall = true;
+            isSolidSurface = true;
             currentHookRange = Mathf.Max(0.18f, wallHit.distance);
             hookAnchorPoint = wallHit.point;
             hookAnchorNormal = controller.Motor.SnapToCardinal(wallHit.normal);
 
             if (wallHit.distance > 0.35f && controller.Motor.CanAttachTo(wallHit.normal, wallHit.collider))
             {
+                // 2. Klebrige Wand -> Heranziehen & Haften
+                hookTargetType = HookTargetType.StickyWall;
                 willPullToTarget = true;
                 controller.Motor.Velocity *= hookHitVelocityDamping;
             }
+            else if (wallHit.distance > 0.35f && canAirPull)
+            {
+                // 3. Nicht-klebrige Wand -> Heranziehen & leicht abprallen
+                hookTargetType = HookTargetType.NonStickyWall;
+                willPullToTarget = true;
+                if (!controller.Motor.IsGrounded)
+                    controller.Abilities.ConsumeAirHookPull();
+                controller.Motor.Velocity *= hookHitVelocityDamping;
+            }
+        }
+        else if (canAirPull)
+        {
+            // 4. Leere Luft -> Elastischer Schleim-Zug (Dash-artig mit Schwung)
+            currentHookRange = hookRange;
+            hookAnchorPoint = origin + hookDir * hookRange;
+            hookAnchorNormal = -hookDir;
+            hookTargetType = HookTargetType.AirPull;
+            willPullToTarget = true;
+            if (!controller.Motor.IsGrounded)
+                controller.Abilities.ConsumeAirHookPull();
+            controller.Motor.Velocity *= hookHitVelocityDamping;
         }
 
         controller.AttackVisual?.PlayHook(
             localOffset, hookDir, currentHookRange, hookDuration,
-            solidMask, hitWall || pullingToEnemy, hookAnchorPoint, hookAnchorNormal,
+            solidMask, isSolidSurface, hookAnchorPoint, hookAnchorNormal,
             willPullToTarget, hookExtendToTargetTime);
 
         metaballBody?.TriggerDirectionalImpulse(hookDir, 7.5f, 0.32f);
@@ -623,22 +651,41 @@ public class SlimeAttackController : MonoBehaviour
             pullTimer += deltaTime;
             Vector2 origin = GetOrigin();
 
-            if (pullingToEnemy && hookedEnemyCollider != null)
+            if (hookTargetType == HookTargetType.Enemy && hookedEnemyCollider != null)
                 hookAnchorPoint = hookedEnemyCollider.bounds.center;
 
-            controller.AttackVisual?.UpdateHookPull(origin, hookAnchorPoint);
+            bool isSolid = hookTargetType == HookTargetType.StickyWall || hookTargetType == HookTargetType.NonStickyWall;
+            controller.AttackVisual?.UpdateHookPull(origin, hookAnchorPoint, isSolid);
 
             float distToTarget = Vector2.Distance(origin, hookAnchorPoint);
-            float arriveDist = pullingToEnemy
-                ? 0.75f
-                : controller.Motor.GetColliderExtent(-hookAnchorNormal) + 0.14f;
+            float arriveDist = hookTargetType == HookTargetType.Enemy ? 0.75f
+                             : hookTargetType == HookTargetType.AirPull ? 0.45f
+                             : controller.Motor.GetColliderExtent(-hookAnchorNormal) + 0.14f;
 
-            if (distToTarget <= arriveDist || pullTimer >= hookMaxPullDuration)
+            // Bei AirPull oder NonStickyWall auch abbrechen, wenn wir unterwegs gegen eine Wand stoßen
+            bool blockedMidPull = (hookTargetType == HookTargetType.AirPull || hookTargetType == HookTargetType.NonStickyWall)
+                                  && (controller.Motor.HitWall || controller.Motor.HitSurface);
+
+            if (distToTarget <= arriveDist || pullTimer >= hookMaxPullDuration || blockedMidPull)
             {
-                if (pullingToEnemy)
-                    FinishEnemyVault();
-                else
-                    FinishWallPull();
+                switch (hookTargetType)
+                {
+                    case HookTargetType.Enemy:
+                        FinishEnemyVault();
+                        break;
+                    case HookTargetType.StickyWall:
+                        FinishWallPull();
+                        break;
+                    case HookTargetType.NonStickyWall:
+                        FinishNonStickyWallPull();
+                        break;
+                    case HookTargetType.AirPull:
+                        FinishAirPull();
+                        break;
+                    default:
+                        FinishAirPull();
+                        break;
+                }
             }
             return;
         }
@@ -653,6 +700,7 @@ public class SlimeAttackController : MonoBehaviour
             return;
         }
 
+        // Live-Check falls in der Luft keine Air-Ladung mehr da war, aber man doch noch einen Gegner/Wand erwischt
         if (!willPullToTarget && hookTimer <= hookDuration * 0.52f)
         {
             float progress = Mathf.Clamp01(hookTimer / hookDuration);
@@ -672,9 +720,9 @@ public class SlimeAttackController : MonoBehaviour
                 hookAnchorPoint = liveEnemy.collider.bounds.center;
                 hookAnchorNormal = -hookDir;
                 hookedEnemyCollider = liveEnemy.collider;
-                pullingToEnemy = true;
+                hookTargetType = HookTargetType.Enemy;
                 controller.Motor.Velocity *= hookHitVelocityDamping;
-                controller.AttackVisual?.SetHookAnchor(hookAnchorPoint, hookAnchorNormal);
+                controller.AttackVisual?.SetHookAnchor(hookAnchorPoint, hookAnchorNormal, false);
                 BeginHookPull();
                 return;
             }
@@ -684,8 +732,9 @@ public class SlimeAttackController : MonoBehaviour
             {
                 hookAnchorPoint = liveWall.point;
                 hookAnchorNormal = controller.Motor.SnapToCardinal(liveWall.normal);
+                hookTargetType = HookTargetType.StickyWall;
                 controller.Motor.Velocity *= hookHitVelocityDamping;
-                controller.AttackVisual?.SetHookAnchor(hookAnchorPoint, hookAnchorNormal);
+                controller.AttackVisual?.SetHookAnchor(hookAnchorPoint, hookAnchorNormal, true);
                 BeginHookPull();
                 return;
             }
@@ -695,6 +744,7 @@ public class SlimeAttackController : MonoBehaviour
         {
             isHookActive = false;
             willPullToTarget = false;
+            hookTargetType = HookTargetType.None;
             controller.AttackVisual?.HideHook();
             metaballBody?.TriggerDirectionalImpulse(-hookDir, 6.5f, -0.28f);
         }
@@ -718,6 +768,7 @@ public class SlimeAttackController : MonoBehaviour
     private void FinishWallPull()
     {
         isPulling = false;
+        hookTargetType = HookTargetType.None;
         controller.AttackVisual?.HideHook();
 
         float extent = controller.Motor.GetColliderExtent(-hookAnchorNormal);
@@ -731,10 +782,38 @@ public class SlimeAttackController : MonoBehaviour
         controller.StateMachine.ChangeState(controller.GroundedState);
     }
 
+    private void FinishAirPull()
+    {
+        isPulling = false;
+        hookTargetType = HookTargetType.None;
+        controller.AttackVisual?.HideHook();
+
+        // Schwung sauber mitnehmen (Dash-Feeling)
+        controller.Motor.Velocity = hookDir * airPullEndSpeed;
+        controller.Visuals.ApplySquashAndStretch(1.16f, 0.86f);
+        controller.StateMachine.ChangeState(controller.AirborneState);
+    }
+
+    private void FinishNonStickyWallPull()
+    {
+        isPulling = false;
+        hookTargetType = HookTargetType.None;
+        controller.AttackVisual?.HideHook();
+
+        // Leicht von der glatten Wand lösen, ohne festzukleben
+        Vector2 bounceVel = hookAnchorNormal * nonStickyBounceSpeed;
+        if (Mathf.Abs(hookAnchorNormal.x) > 0.5f)
+            bounceVel.y = 3.2f;
+
+        controller.Motor.Velocity = bounceVel;
+        controller.Visuals.ApplySquashAndStretch(0.80f, 1.22f);
+        controller.StateMachine.ChangeState(controller.AirborneState);
+    }
+
     private void FinishEnemyVault()
     {
         isPulling = false;
-        pullingToEnemy = false;
+        hookTargetType = HookTargetType.None;
         controller.AttackVisual?.HideHook();
 
         if (hookedEnemyCollider != null)

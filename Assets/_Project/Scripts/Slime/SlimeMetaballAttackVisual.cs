@@ -18,7 +18,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     [SerializeField] private float slashHeadScale = 0.56f;
     [SerializeField] private float slashTailScale = 0.30f;
 
-    [Header("Greif-Peitsche (L2)")]
+    [Header("Greif-Peitsche (L2 / Q)")]
     [SerializeField] private float hookArmScale = 0.46f;
     [SerializeField] private float hookTipScale = 0.88f;
     [SerializeField] private float hookWallPaddingFactor = 0.25f;
@@ -74,7 +74,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     private Vector2 perpDir;
 
     private LayerMask hookWallMask;
-    private bool hookHitTarget;
+    private bool hookIsSolidSurface;
     private bool hookWillPull;
     private float hookExtendTime;
     private Vector2 hookAnchorPoint;
@@ -185,7 +185,6 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         {
             float segT = (float)i / Mathf.Max(1, slashSegments - 1);
 
-            // Erste 68% geschlossen und geschmeidig, erst ganz hinten leicht aufgerissen
             float stretchedT = segT < 0.68f
                 ? segT * 0.88f
                 : 0.5984f + Mathf.Pow((segT - 0.68f) / 0.32f, 1.25f) * 0.50f;
@@ -199,7 +198,6 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             float along = cos * horizRadius;
             float perpOffset = sin * slashEllipseHeight;
 
-            // Nur noch dezenter Versatz ganz am Ende
             float dropletScatter = 0f;
             if (segT > 0.68f)
             {
@@ -209,7 +207,6 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
             Vector2 orbitPos = origin + slashDir * along + slashPerp * (perpOffset + dropletScatter);
 
-            // Am Start (0..18%) direkt aus dem Slime herausschießen, am Ende wieder hineinverschmelzen
             float emergeT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(progress / 0.18f));
             float nodeMerge = Mathf.Clamp01((mergeT * 1.35f) - (1f - segT) * 0.30f);
 
@@ -220,7 +217,6 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
             float depthScale = Mathf.Lerp(0.84f, slashDepthScaleBoost, Mathf.Clamp01((sin + 1f) * 0.5f));
 
-            // Gleichmäßiges Auslaufen, erst am letzten Drittel leichte Tropfen-Abstufung
             float thickness;
             if (segT < 0.20f)
             {
@@ -365,7 +361,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
     }
 
     // =========================================================================
-    // GREIF-PEITSCHE (L2)
+    // GREIF-PEITSCHE (L2 / Q)
     // =========================================================================
 
     public void PlayHook(
@@ -374,7 +370,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         float range,
         float hookDuration,
         LayerMask wallMask,
-        bool hitTarget = false,
+        bool isSolidSurface = false,
         Vector2 anchorPoint = default,
         Vector2 anchorNormal = default,
         bool willPull = false,
@@ -389,7 +385,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         perpDir = new Vector2(-hookDir.y, hookDir.x);
 
         hookWallMask = wallMask;
-        hookHitTarget = hitTarget;
+        hookIsSolidSurface = isSolidSurface;
         hookWillPull = willPull;
         hookExtendTime = Mathf.Max(0.03f, extendTime);
         hookAnchorPoint = anchorPoint;
@@ -399,20 +395,20 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         UpdateHookExtending((Vector2)transform.position + localOffset, 0f);
     }
 
-    public void SetHookAnchor(Vector2 anchorPoint, Vector2 anchorNormal)
+    public void SetHookAnchor(Vector2 anchorPoint, Vector2 anchorNormal, bool isSolidSurface)
     {
-        hookHitTarget = true;
+        hookIsSolidSurface = isSolidSurface;
         hookWillPull = true;
         hookAnchorPoint = anchorPoint;
         hookAnchorNormal = anchorNormal.sqrMagnitude > 0.01f ? anchorNormal.normalized : -hookDir;
     }
 
-    public void UpdateHookPull(Vector2 origin, Vector2 anchorPoint)
+    public void UpdateHookPull(Vector2 origin, Vector2 anchorPoint, bool isSolidSurface)
     {
         currentHookMode = HookMode.Pulling;
         SetHookNodesEnabled(true);
 
-        float wallOffset = hookTipScale * hookWallPaddingFactor;
+        float wallOffset = isSolidSurface ? hookTipScale * hookWallPaddingFactor : 0f;
         Vector2 surfaceTipPos = anchorPoint + hookAnchorNormal * wallOffset;
         Vector2 tangent = new Vector2(-hookAnchorNormal.y, hookAnchorNormal.x);
 
@@ -430,12 +426,14 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             else
             {
                 int tipIdx = i - armCount;
+                // An Wänden flach splatten, in der Luft/am Gegner ein kompakter runder Tropfen
+                float spread = isSolidSurface ? 0.16f : 0.06f;
                 Vector2 offset = tipIdx == 0 ? Vector2.zero
-                               : tipIdx == 1 ? tangent * 0.16f
-                               : -tangent * 0.16f;
+                               : tipIdx == 1 ? tangent * spread
+                               : -tangent * spread;
 
                 hookNodes[i].position = new Vector3(surfaceTipPos.x + offset.x, surfaceTipPos.y + offset.y, 0f);
-                float scale = tipIdx == 0 ? hookTipScale * 0.88f : hookTipScale * 0.68f;
+                float scale = tipIdx == 0 ? hookTipScale * 0.90f : hookTipScale * (isSolidSurface ? 0.68f : 0.74f);
                 hookNodes[i].localScale = new Vector3(scale, scale, 1f);
             }
         }
@@ -494,12 +492,12 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
         }
         else if (progress < 0.16f)
         {
-            float maxReach = hookHitTarget ? 1.0f : 1.05f;
+            float maxReach = hookIsSolidSurface ? 1.0f : 1.05f;
             reach = Mathf.SmoothStep(0f, maxReach, progress / 0.16f);
         }
         else if (progress < 0.56f)
         {
-            float maxReach = hookHitTarget ? 1.0f : 1.05f;
+            float maxReach = hookIsSolidSurface ? 1.0f : 1.05f;
             reach = Mathf.Lerp(maxReach, 1.0f, (progress - 0.16f) / 0.40f);
         }
         else
@@ -509,13 +507,15 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
 
         float wallPad = hookTipScale * hookWallPaddingFactor;
         Vector2 tipPos;
-        bool activeContact = hookHitTarget;
+        bool activeWallSplat = hookIsSolidSurface;
         Vector2 activePoint = hookAnchorPoint;
         Vector2 activeNormal = hookAnchorNormal;
 
-        if (hookWillPull && hookHitTarget)
+        if (hookWillPull)
         {
-            Vector2 targetTip = hookAnchorPoint + hookAnchorNormal * wallPad;
+            Vector2 targetTip = hookIsSolidSurface
+                ? hookAnchorPoint + hookAnchorNormal * wallPad
+                : hookAnchorPoint;
             tipPos = Vector2.Lerp(origin, targetTip, reach);
         }
         else
@@ -528,7 +528,7 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
                 RaycastHit2D liveHit = Physics2D.CircleCast(origin, 0.14f, hookDir, desiredDist, hookWallMask);
                 if (liveHit.collider != null && !liveHit.collider.isTrigger)
                 {
-                    activeContact = true;
+                    activeWallSplat = true;
                     activePoint = liveHit.point;
                     activeNormal = liveHit.normal.sqrMagnitude > 0.01f ? liveHit.normal.normalized : -hookDir;
                     tipPos = activePoint + activeNormal * wallPad;
@@ -536,8 +536,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             }
         }
 
-        float splat = activeContact ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
-        Vector2 spreadAxis = activeContact ? new Vector2(-activeNormal.y, activeNormal.x) : perpDir;
+        float splat = activeWallSplat ? Mathf.InverseLerp(0.55f, 1.0f, reach) : 0f;
+        Vector2 spreadAxis = activeWallSplat ? new Vector2(-activeNormal.y, activeNormal.x) : perpDir;
 
         int armCount = hookSegments - 3;
         for (int i = 0; i < hookSegments; i++)
@@ -553,8 +553,8 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             else
             {
                 int tipIdx = i - armCount;
-                float sideSpread = Mathf.Lerp(0.09f, 0.17f, splat);
-                float backOffset = Mathf.Lerp(0.05f, 0.0f, splat);
+                float sideSpread = activeWallSplat ? Mathf.Lerp(0.09f, 0.17f, splat) : 0.06f;
+                float backOffset = activeWallSplat ? Mathf.Lerp(0.05f, 0.0f, splat) : 0.04f;
 
                 Vector2 offset = tipIdx == 0 ? Vector2.zero
                                : tipIdx == 1 ? spreadAxis * sideSpread - hookDir * backOffset
@@ -569,10 +569,10 @@ public class SlimeMetaballAttackVisual : MonoBehaviour
             }
         }
 
-        if (!dropletsSpawned && ((hookWillPull && timer >= hookExtendTime * 0.9f) || (!hookWillPull && (activeContact || progress >= 0.16f))))
+        if (!dropletsSpawned && ((hookWillPull && timer >= hookExtendTime * 0.9f) || (!hookWillPull && (activeWallSplat || progress >= 0.16f))))
         {
             dropletsSpawned = true;
-            SpawnDroplets(activeContact ? activePoint : tipPos, activeContact ? activeNormal : hookDir, 3.8f, 7.2f);
+            SpawnDroplets(activeWallSplat ? activePoint : tipPos, activeWallSplat ? activeNormal : hookDir, 3.8f, 7.2f);
         }
     }
 

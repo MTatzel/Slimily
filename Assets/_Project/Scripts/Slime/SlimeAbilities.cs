@@ -9,23 +9,24 @@ public class SlimeAbilities : MonoBehaviour
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
+    public bool canSlashAttack = true;
     public bool canSpitAttack = true;
     public bool canWhipHook = true;
     public bool canGroundPound = true;
     public bool canRamAttack = true;
-    public bool canSlashAttack = true;
 
     // --- Laufzeit-Status ---
     public int RemainingAirJumps { get; private set; }
     public int RemainingAirDashes { get; private set; }
     public int RemainingBounceChains { get; private set; }
+    public int RemainingAirHookPulls { get; private set; }
     public float RemainingFloatTime { get; private set; }
     public float DashCooldownTimer { get; private set; }
     public float BallModeSwitchCooldownTimer { get; private set; }
+    public float SlashCooldownTimer { get; private set; }
     public float SpitCooldownTimer { get; private set; }
     public float WhipHookCooldownTimer { get; private set; }
     public float RamAttackCooldownTimer { get; private set; }
-    public float SlashCooldownTimer { get; private set; }
 
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
@@ -51,6 +52,9 @@ public class SlimeAbilities : MonoBehaviour
         if (BallModeSwitchCooldownTimer > 0f)
             BallModeSwitchCooldownTimer = Mathf.Max(0f, BallModeSwitchCooldownTimer - deltaTime);
 
+        if (SlashCooldownTimer > 0f)
+            SlashCooldownTimer = Mathf.Max(0f, SlashCooldownTimer - deltaTime);
+
         if (SpitCooldownTimer > 0f)
             SpitCooldownTimer = Mathf.Max(0f, SpitCooldownTimer - deltaTime);
 
@@ -59,9 +63,6 @@ public class SlimeAbilities : MonoBehaviour
 
         if (RamAttackCooldownTimer > 0f)
             RamAttackCooldownTimer = Mathf.Max(0f, RamAttackCooldownTimer - deltaTime);
-
-        if (SlashCooldownTimer > 0f)
-            SlashCooldownTimer = Mathf.Max(0f, SlashCooldownTimer - deltaTime);
     }
 
     public void UpdateBallMode(bool wantsBallMode)
@@ -122,6 +123,7 @@ public class SlimeAbilities : MonoBehaviour
         RemainingAirJumps = maxJumps;
         RemainingAirDashes = maxDashes;
         RemainingBounceChains = maxChains;
+        RemainingAirHookPulls = 1;
         RemainingFloatTime = maxFloat;
         IsBalloonFloating = false;
     }
@@ -167,7 +169,15 @@ public class SlimeAbilities : MonoBehaviour
             IsBalloonFloating = false;
     }
 
-    // --- Spucken (Hauptangriff) ---
+    // --- Schleim-Peitsche / Sichel (Hauptangriff) ---
+    public bool CanUseSlashAttack() => canSlashAttack && SlashCooldownTimer <= 0f;
+
+    public void ConsumeSlashAttack()
+    {
+        SlashCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.22f;
+    }
+
+    // --- Spucken (Sekundärangriff) ---
     public bool CanUseSpitAttack() => canSpitAttack && SpitCooldownTimer <= 0f;
 
     public void ConsumeSpitAttack()
@@ -175,12 +185,19 @@ public class SlimeAbilities : MonoBehaviour
         SpitCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.22f;
     }
 
-    // --- Greif-Peitsche (L2) ---
+    // --- Greif-Peitsche (L2 / Q) ---
     public bool CanUseWhipHook() => canWhipHook && WhipHookCooldownTimer <= 0f;
 
     public void ConsumeWhipHook()
     {
         WhipHookCooldownTimer = (data != null && data.grappleCooldown >= 0f) ? data.grappleCooldown : 0.24f;
+    }
+
+    public bool CanUseAirHookPull() => RemainingAirHookPulls > 0;
+
+    public void ConsumeAirHookPull()
+    {
+        RemainingAirHookPulls = Mathf.Max(0, RemainingAirHookPulls - 1);
     }
 
     // --- Flummi-Ramm-Angriff ---
@@ -189,13 +206,5 @@ public class SlimeAbilities : MonoBehaviour
     public void ConsumeRamAttack()
     {
         RamAttackCooldownTimer = (data != null && data.ramAttackCooldown >= 0f) ? data.ramAttackCooldown : 0.22f;
-    }
-    
-    // --- Schleim-Peitsche / Sichel (Hauptangriff) ---
-    public bool CanUseSlashAttack() => canSlashAttack && SlashCooldownTimer <= 0f;
-
-    public void ConsumeSlashAttack()
-    {
-        SlashCooldownTimer = (data != null && data.whipAttackCooldown >= 0f) ? data.whipAttackCooldown : 0.22f;
     }
 }
