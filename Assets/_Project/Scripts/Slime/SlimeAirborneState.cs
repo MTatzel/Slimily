@@ -30,10 +30,18 @@ public class SlimeAirborneState : SlimeState
         // Kugel-Form in der Luft mit Cooldown aktualisieren
         Abilities.UpdateBallMode(Input.BallModeHeld);
 
+        // Sprungtaste losgelassen -> Schweben wieder freigeben (nach Abbruch durch Aktion)
+        if (!Input.JumpHeld)
+        {
+            Abilities.ClearFloatReactivation();
+            Abilities.IsBalloonFloating = false;
+        }
+
         // 1. 8-Richtungen-Dash in der Luft
         if (Input.HasBufferedDash && Abilities.CanUseDash())
         {
             Input.ConsumeDashBuffer();
+            Abilities.CancelBalloonFloat(true);
             stateMachine.ChangeState(controller.DashState);
             return;
         }
@@ -76,6 +84,7 @@ public class SlimeAirborneState : SlimeState
         Motor.Velocity = new Vector2(moveX, verticalVelocity);
         jumpCutApplied = false;
         reboundControlLockTimer = 0f;
+        Abilities.ClearFloatReactivation();
         Abilities.IsBalloonFloating = false;
     }
 

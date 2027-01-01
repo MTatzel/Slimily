@@ -6,6 +6,7 @@ public class SlimeAbilities : MonoBehaviour
     public bool canBallMode = true;
     public bool canDash = true;
     public bool canBalloonFloat = true;
+    public bool infiniteBalloonFloat = true;
     public bool canWallClimb = true;
     public bool canCeilingClimb = true;
     public bool canDoubleJump = false;
@@ -31,8 +32,12 @@ public class SlimeAbilities : MonoBehaviour
     public bool IsBallMode { get; private set; }
     public bool IsDashing { get; set; }
     public bool IsBalloonFloating { get; set; }
+    public bool FloatNeedsReactivation { get; private set; }
     public bool IsRamAttacking { get; set; }
     public bool IsGroundPounding { get; set; }
+
+    // Zentrale Sperr-Prüfung für Full-Commitment-Moves
+    public bool IsInCommitmentMove => IsGroundPounding || IsRamAttacking || IsDashing;
 
     public Vector2 LastFacingDirection { get; private set; } = Vector2.right;
 
@@ -67,6 +72,8 @@ public class SlimeAbilities : MonoBehaviour
 
     public void UpdateBallMode(bool wantsBallMode)
     {
+        if (IsGroundPounding || IsRamAttacking) return;
+
         bool targetState = canBallMode && wantsBallMode;
 
         if (targetState == IsBallMode) return;
@@ -78,14 +85,14 @@ public class SlimeAbilities : MonoBehaviour
             : 0.18f;
 
         if (IsBallMode)
-            IsBalloonFloating = false;
+            CancelBalloonFloat(true);
     }
 
     public void SyncBallModeDuringDash(bool wantsBallMode)
     {
         IsBallMode = canBallMode && wantsBallMode;
         if (IsBallMode)
-            IsBalloonFloating = false;
+            CancelBalloonFloat(true);
     }
 
     public void UpdateFacingDirection(Vector2 moveInput, Vector2 currentTangent, float currentTraverseSign)
@@ -126,6 +133,7 @@ public class SlimeAbilities : MonoBehaviour
         RemainingAirHookPulls = 1;
         RemainingFloatTime = maxFloat;
         IsBalloonFloating = false;
+        FloatNeedsReactivation = false;
     }
 
     public float GetCurrentMoveSpeed()
@@ -137,7 +145,7 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     // --- Dash ---
-    public bool CanUseDash() => canDash && RemainingAirDashes > 0 && DashCooldownTimer <= 0f;
+    public bool CanUseDash() => canDash && !IsGroundPounding && !IsRamAttacking && RemainingAirDashes > 0 && DashCooldownTimer <= 0f;
 
     public void ConsumeDash()
     {
@@ -156,21 +164,42 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     // --- Doppelsprung ---
-    public bool CanUseDoubleJump() => canDoubleJump && !IsBallMode && RemainingAirJumps > 0;
+    public bool CanUseDoubleJump() => canDoubleJump && !IsBallMode && !IsInCommitmentMove && RemainingAirJumps > 0;
     public void ConsumeDoubleJump() => RemainingAirJumps = Mathf.Max(0, RemainingAirJumps - 1);
 
-    // --- Ballon-Schweben ---
-    public bool CanUseBalloonFloat() => canBalloonFloat && !IsBallMode && RemainingFloatTime > 0f;
+    // --- Ballon-Schweben (Silksong-Style: unendlich, aber Aktion bricht es ab) ---
+    public bool CanUseBalloonFloat()
+    {
+        if (!canBalloonFloat || IsBallMode || IsInCommitmentMove || FloatNeedsReactivation)
+            return false;
+
+        return infiniteBalloonFloat || RemainingFloatTime > 0f;
+    }
+
+    public void CancelBalloonFloat(bool requireReactivation = true)
+    {
+        if (IsBalloonFloating && requireReactivation)
+            FloatNeedsReactivation = true;
+
+        IsBalloonFloating = false;
+    }
+
+    public void ClearFloatReactivation()
+    {
+        FloatNeedsReactivation = false;
+    }
 
     public void ConsumeFloatTime(float deltaTime)
     {
+        if (infiniteBalloonFloat) return;
+
         RemainingFloatTime = Mathf.Max(0f, RemainingFloatTime - deltaTime);
         if (RemainingFloatTime <= 0f)
             IsBalloonFloating = false;
     }
 
     // --- Schleim-Peitsche / Sichel (Hauptangriff) ---
-    public bool CanUseSlashAttack() => canSlashAttack && SlashCooldownTimer <= 0f;
+    public bool CanUseSlashAttack() => canSlashAttack && !IsBallMode && !IsInCommitmentMove && SlashCooldownTimer <= 0f;
 
     public void ConsumeSlashAttack()
     {
@@ -178,7 +207,7 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     // --- Spucken (Sekundärangriff) ---
-    public bool CanUseSpitAttack() => canSpitAttack && SpitCooldownTimer <= 0f;
+    public bool CanUseSpitAttack() => canSpitAttack && !IsBallMode && !IsInCommitmentMove && SpitCooldownTimer <= 0f;
 
     public void ConsumeSpitAttack()
     {
@@ -186,7 +215,7 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     // --- Greif-Peitsche (L2 / Q) ---
-    public bool CanUseWhipHook() => canWhipHook && WhipHookCooldownTimer <= 0f;
+    public bool CanUseWhipHook() => canWhipHook && !IsBallMode && !IsInCommitmentMove && WhipHookCooldownTimer <= 0f;
 
     public void ConsumeWhipHook()
     {
@@ -201,10 +230,16 @@ public class SlimeAbilities : MonoBehaviour
     }
 
     // --- Flummi-Ramm-Angriff ---
-    public bool CanUseRamAttack() => canRamAttack && RamAttackCooldownTimer <= 0f;
+    public bool CanUseRamAttack() => canRamAttack && !IsGroundPounding && !IsDashing && RamAttackCooldownTimer <= 0f;
 
     public void ConsumeRamAttack()
     {
         RamAttackCooldownTimer = (data != null && data.ramAttackCooldown >= 0f) ? data.ramAttackCooldown : 0.22f;
+    }
+    
+    public void RequireFloatReactivation()
+    {
+        FloatNeedsReactivation = true;
+        IsBalloonFloating = false;
     }
 }

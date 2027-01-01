@@ -93,9 +93,6 @@ public class SlimeData : ScriptableObject
     public float skinWidth = 0.015f;
     public float alignRotationSpeed = 580f;
 
-    [Header("Ceiling Detach")]
-    public float ceilingDetachHoldDuration = 0.25f;
-
     [Header("Juice (Squash & Stretch)")]
     public bool enableSquashAndStretch = true;
     [Range(0f, 0.4f)] public float jumpStretchAmount = 0.16f;

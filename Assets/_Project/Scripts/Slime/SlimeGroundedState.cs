@@ -5,7 +5,6 @@ public class SlimeGroundedState : SlimeState
     private float currentTraverseSign = 0f;
     private Vector2 initialInputVector = Vector2.zero;
     private bool isTraversing = false;
-    private float downHoldTimer = 0f;
 
     public SlimeGroundedState(SlimeController controller, SlimeStateMachine stateMachine, SlimeData data)
         : base(controller, stateMachine, data) { }
@@ -29,7 +28,6 @@ public class SlimeGroundedState : SlimeState
         currentTraverseSign = 0f;
         initialInputVector = Vector2.zero;
         isTraversing = false;
-        downHoldTimer = 0f;
     }
 
     public override void FrameUpdate()
@@ -66,36 +64,7 @@ public class SlimeGroundedState : SlimeState
             return;
         }
 
-        bool isHoldingDownFromWall = isTraversing && initialInputVector.y < -0.5f;
-
-        if (isCeiling && !isHoldingDownFromWall)
-        {
-            Vector2 input = Input.MoveInput;
-            if (input.y <= -0.8f && Mathf.Abs(input.x) <= 0.25f)
-            {
-                downHoldTimer += Time.deltaTime;
-                float requiredDuration = (data != null && data.ceilingDetachHoldDuration > 0f) ? data.ceilingDetachHoldDuration : 0.25f;
-
-                if (downHoldTimer >= requiredDuration)
-                {
-                    downHoldTimer = 0f;
-                    Motor.TriggerDetach(surfaceNormal);
-                    Motor.Velocity = new Vector2(Input.MoveInput.x * Abilities.GetCurrentMoveSpeed(), -3f);
-                    stateMachine.ChangeState(controller.AirborneState);
-                    return;
-                }
-            }
-            else
-            {
-                downHoldTimer = 0f;
-            }
-        }
-        else
-        {
-            downHoldTimer = 0f;
-        }
-
-        // 3. Sprung
+        // 3. Sprung (löst an der Decke kontrolliert nach unten ab)
         if (Input.HasBufferedJump)
             ExecuteJump(surfaceNormal, isOuterCorner, isCeiling, isWall);
     }
@@ -136,8 +105,11 @@ public class SlimeGroundedState : SlimeState
 
         if (isCeiling)
         {
-            float airMoveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * currentSpeed : Motor.Velocity.x;
-            Motor.Velocity = new Vector2(airMoveX, -data.jumpVelocity * 0.55f);
+            // surfaceNormal.y ist -1 an der Decke -> korrigiert die Tangential-Richtung ins Welt-X
+            float currentWorldX = Motor.Velocity.x * surfaceNormal.y;
+            float airMoveX = Mathf.Abs(Input.MoveInput.x) > 0.1f ? Input.MoveInput.x * currentSpeed : currentWorldX;
+            Motor.Velocity = new Vector2(airMoveX, 0f);
+            Abilities.RequireFloatReactivation();
         }
         else if (isWall)
         {

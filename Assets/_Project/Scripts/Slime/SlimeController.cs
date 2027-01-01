@@ -108,9 +108,9 @@ public class SlimeController : MonoBehaviour
 
         if (StateMachine.CurrentState == GroundedState || StateMachine.CurrentState == AirborneState)
         {
-            // 1. In der Luft + Unten + R1/K (Ram) -> Ground Pound
+            // 1. In der Luft + Unten + R1/K (Ram) -> Ground Pound (gesperrt während Greif-Peitsche)
             bool wantsGroundPound = StateMachine.CurrentState == AirborneState
-                                    && !AttackController.IsPulling
+                                    && !AttackController.IsHookBusy
                                     && Abilities.canGroundPound
                                     && Input.HasBufferedRam
                                     && Input.RawAimInput.y < -0.55f
@@ -124,11 +124,11 @@ public class SlimeController : MonoBehaviour
             }
             else
             {
-                // 2. Spucken (Viereck/X/J/Linksklick) & Greif-Peitsche (L2/LT/Q)
+                // 2. Hauptangriff (Sichel), Spucken & Greif-Peitsche
                 AttackController.HandleInput();
 
-                // 3. Flummi-Ramm-Angriff (R1 / RB / K)
-                if (Input.HasBufferedRam && Abilities.CanUseRamAttack())
+                // 3. Flummi-Ramm-Angriff (R1 / RB / K) – gesperrt während Greif-Peitsche
+                if (!AttackController.IsHookBusy && Input.HasBufferedRam && Abilities.CanUseRamAttack())
                 {
                     Input.ConsumeRamBuffer();
                     if (RamAttackState.TryResolveDirection(out Vector2 dir, out bool keepGrounded))
@@ -141,7 +141,10 @@ public class SlimeController : MonoBehaviour
             }
         }
 
-        StateMachine.Update();
+        // Während die Greif-Peitsche die Physik übernimmt, keine Dash-/Sprung-/BallMode-Wechsel aus der StateMachine
+        if (!AttackController.ControlsPhysics)
+            StateMachine.Update();
+
         AttackController.Tick(Time.deltaTime);
         Visuals.UpdateVisuals(invincibilityTimer, AttackController.MassScaleMultiplier);
     }
@@ -163,6 +166,9 @@ public class SlimeController : MonoBehaviour
 
     private void HandleLandedOnSurface(Vector2 landedNormal)
     {
+        if (AttackController != null && AttackController.ControlsPhysics)
+            return;
+
         if (StateMachine.CurrentState == GroundPoundState)
         {
             GroundPoundState.OnHitGround(landedNormal);
@@ -176,6 +182,9 @@ public class SlimeController : MonoBehaviour
 
     private void HandleElasticBounce(Vector2 surfaceNormal, Vector2 impactVelocity, bool wasDashing)
     {
+        if (AttackController != null && AttackController.ControlsPhysics)
+            return;
+
         Abilities.NotifyElasticBounce();
 
         Vector2 bounceVel;
